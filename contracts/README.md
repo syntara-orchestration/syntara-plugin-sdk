@@ -237,3 +237,11 @@ credentials read during the invocation or whose bounded scan cannot finish;
 the existing drop count includes these records. Hosts retain their screening
 responsibility before persistence/export. See
 [ADR 0016](../.sdlc/adrs/0016-credential-safe-toolbox-logs.md).
+
+The Execute stream also carries request/response callbacks for host operations.
+`ContainerToolbox.model_turn()` and `call_mcp_tool()` are available only when
+the dispatcher supplies a `HostOperationHandler`; the workload cannot choose a
+provider URL, MCP endpoint, or credential. The dispatcher grants the allowed
+operation names per invocation, correlates each bounded JSON response by
+request ID, and must reject operations outside that grant. See
+[the protocol definition](proto/syntara_plugin/runtime/protocol/container.proto).
