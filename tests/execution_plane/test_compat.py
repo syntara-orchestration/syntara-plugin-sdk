@@ -279,6 +279,7 @@ async def test_compat_workload_credential_resolver_refuses_unexpected_requests()
         work_item_id=uuid.uuid4(),
         attempt_id="attempt",
         step_revision_id="revision",
+        runtime_context={},
     )
     assert approved == document
 
@@ -289,6 +290,7 @@ async def test_compat_workload_credential_resolver_refuses_unexpected_requests()
             work_item_id=uuid.uuid4(),
             attempt_id="attempt",
             step_revision_id="revision",
+            runtime_context={},
         )
     with pytest.raises(CredentialResolutionError):
         await resolver.resolve_workload(
@@ -297,6 +299,7 @@ async def test_compat_workload_credential_resolver_refuses_unexpected_requests()
             work_item_id=uuid.uuid4(),
             attempt_id="attempt",
             step_revision_id="revision",
+            runtime_context={},
         )
     with pytest.raises(CredentialResolutionError):
         await resolver.resolve_workload(
@@ -305,4 +308,5 @@ async def test_compat_workload_credential_resolver_refuses_unexpected_requests()
             work_item_id=uuid.UUID(int=0),
             attempt_id="attempt",
             step_revision_id="revision",
+            runtime_context={},
         )
