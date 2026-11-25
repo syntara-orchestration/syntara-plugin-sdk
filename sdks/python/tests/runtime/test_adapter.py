@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import grpc
@@ -349,7 +350,7 @@ def test_direct_and_container_paths_return_identical_standard_output_wrappers() 
     assert container.error_result is None
 
 
-def test_step_can_stream_partial_result_snapshots_before_terminal_result() -> None:
+def test_step_streams_latest_partial_result_before_terminal_result() -> None:
     bindings = StepBindings()
     step = PartialResultStep()
     bindings.bind(
@@ -380,23 +381,14 @@ def test_step_can_stream_partial_result_snapshots_before_terminal_result() -> No
         channel.close()
         server.stop(grace=0).wait()
 
-    assert len(events) == 3
-    first, second, result = events
-    assert isinstance(first, ContainerProgress)
-    assert first.state == "progress"
-    assert first.sequence == 1
-    assert first.partial_result is not None
-    assert first.partial_result.is_last is False
-    assert first.partial_result.data == {
-        "job_id": "123",
-        "job_url": "https://aap.example/jobs/123",
-    }
-    assert isinstance(second, ContainerProgress)
-    assert second.state == "progress"
-    assert second.sequence == 2
-    assert second.partial_result is not None
-    assert second.partial_result.is_last is True
-    assert second.partial_result.data == {
+    assert len(events) == 2
+    latest, result = events
+    assert isinstance(latest, ContainerProgress)
+    assert latest.state == "progress"
+    assert latest.sequence == 2
+    assert latest.partial_result is not None
+    assert latest.partial_result.is_last is True
+    assert latest.partial_result.data == {
         "job_id": "123",
         "job_url": "https://aap.example/jobs/123",
         "status": "running",
@@ -552,6 +544,35 @@ def test_partial_schema_relaxes_recursive_object_references() -> None:
         constrained_child({"child": {"id": "123", "other": True}})
 
 
+def test_partial_schema_resolves_nested_local_anchors() -> None:
+    validator = _partial_result_validator(
+        _declared(
+            {
+                "$defs": {
+                    "Job": {
+                        "$anchor": "job",
+                        "type": "object",
+                        "required": ["url", "status"],
+                        "properties": {
+                            "url": {"type": "string"},
+                            "status": {"enum": ["queued", "done"]},
+                        },
+                        "additionalProperties": False,
+                    }
+                },
+                "type": "object",
+                "required": ["job"],
+                "properties": {"job": {"$ref": "#job"}},
+                "additionalProperties": False,
+            }
+        )
+    )
+
+    validator({"job": {"url": "https://jobs.example/123"}})
+    with pytest.raises(ValueError, match="incompatible with the output schema"):
+        validator({"job": {"url": 123}})
+
+
 def test_conditional_output_schema_requires_its_discriminator_for_branch_fields() -> None:
     validator = _partial_result_validator(
         {
@@ -583,6 +604,66 @@ def test_conditional_output_schema_requires_its_discriminator_for_branch_fields(
     validator({"kind": "message", "message": "ready"})
     with pytest.raises(ValueError, match="incompatible with the output schema"):
         validator({"message": "ready"})
+
+
+def test_conditional_partial_schema_checks_branch_values_without_closed_objects() -> None:
+    validator = _partial_result_validator(
+        {
+            "type": "object",
+            "if": {
+                "required": ["kind"],
+                "properties": {"kind": {"const": "message"}},
+            },
+            "then": {
+                "required": ["kind", "message"],
+                "properties": {
+                    "kind": {"const": "message"},
+                    "message": {"type": "string"},
+                },
+            },
+            "else": {
+                "required": ["kind", "count"],
+                "properties": {
+                    "kind": {"const": "count"},
+                    "count": {"type": "integer"},
+                },
+            },
+        }
+    )
+
+    validator({})
+    validator({"kind": "message", "message": "ready"})
+    validator({"kind": "count", "count": 2})
+    with pytest.raises(ValueError, match="incompatible with the output schema"):
+        validator({"message": 42})
+    with pytest.raises(ValueError, match="incompatible with the output schema"):
+        validator({"message": "ready"})
+    with pytest.raises(ValueError, match="incompatible with the output schema"):
+        validator({"count": "two"})
+
+
+def test_partial_result_schema_validation_conformance_fixtures() -> None:
+    fixtures_path = (
+        Path(__file__).parents[4]
+        / "contracts/fixtures/runtime-partial-result-schema-validation.json"
+    )
+    fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+    assert fixtures["fixtureFormat"] == "syntara.container.partial-result-schema-validation/v1alpha2"
+
+    for case in fixtures["cases"]:
+        emitted: list[Any] = []
+        reporter = _new_partial_result_reporter(
+            "invocation-1", lambda event, sink=emitted: sink.append(event)
+        )
+        reporter.set_validator(_partial_result_validator(case["outputSchema"]))
+        partial_result = case["partialResult"]
+        try:
+            reporter(partial_result["data"], is_last=partial_result["isLast"])
+        except ValueError:
+            valid = False
+        else:
+            valid = bool(emitted)
+        assert valid is case["valid"], case["name"]
 
 
 def test_step_cannot_report_partial_data_incompatible_with_output_schema() -> None:
@@ -630,6 +711,41 @@ def test_partial_result_validates_and_emits_the_same_json_snapshot() -> None:
     assert json.loads(emitted[0].progress.partial_result.data_json) == {
         "status": "running"
     }
+
+
+def test_empty_last_partial_marker_is_allowed_by_constrained_output_schema() -> None:
+    emitted: list[Any] = []
+    reporter = _new_partial_result_reporter(
+        "invocation-1",
+        lambda event: emitted.append(event),
+    )
+    reporter.set_validator(
+        _partial_result_validator(
+            _declared({"type": "object", "const": {"status": "done"}})
+        )
+    )
+
+    with pytest.raises(ValueError, match="incompatible with the output schema"):
+        reporter({})
+    reporter({}, is_last=True)
+
+    partial_result = emitted[0].progress.partial_result
+    assert partial_result.is_last
+    assert json.loads(partial_result.data_json) == {}
+
+
+def test_closed_partial_reporter_ignores_late_validator_configuration() -> None:
+    emitted: list[Any] = []
+    reporter = _new_partial_result_reporter(
+        "invocation-1",
+        lambda event: emitted.append(event),
+    )
+    reporter.close()
+
+    reporter.set_validator(lambda _snapshot: None)
+    reporter({"status": "running"})
+
+    assert emitted == []
 
 
 def test_container_handler_uses_the_public_runtime_invoke(monkeypatch: pytest.MonkeyPatch) -> None:

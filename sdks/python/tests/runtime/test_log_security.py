@@ -20,7 +20,7 @@ from syntara_plugin.runtime import (
     StepRegistry,
 )
 from syntara_plugin.runtime import container as container_module
-from syntara_plugin.runtime.container import _run_sync_step
+from syntara_plugin.runtime.container import _new_partial_result_reporter, _run_sync_step
 from syntara_plugin.runtime.credential_callback import CallbackCredentialProvider
 from syntara_plugin.runtime.server import AsyncContainerRuntimeService
 from syntara_plugin.runtime.toolbox import _close_toolbox, _take_log_batch
@@ -324,7 +324,13 @@ def test_async_cancel_does_not_wait_for_an_in_progress_log_scan() -> None:
             StepRegistry({"step": lambda _: ContainerResult("sha256:" + "a" * 64, output={})})
         )
         outgoing: asyncio.Queue[Any] = asyncio.Queue()
-        service._register_invocation("invocation", cancellation, provider, outgoing)
+        service._register_invocation(
+            "invocation",
+            cancellation,
+            provider,
+            outgoing,
+            _new_partial_result_reporter("invocation", lambda _event: None),
+        )
         timer = Timer(0.7, release.set)
         timer.start()
         start = time.monotonic()
@@ -409,7 +415,13 @@ def test_async_cancel_preserves_already_finalized_logs(bound: bool) -> None:
             StepRegistry({"step": lambda _: ContainerResult("sha256:" + "a" * 64, output={})})
         )
         outgoing: asyncio.Queue[Any] = asyncio.Queue()
-        service._register_invocation("invocation", cancellation, provider, outgoing)
+        service._register_invocation(
+            "invocation",
+            cancellation,
+            provider,
+            outgoing,
+            _new_partial_result_reporter("invocation", lambda _event: None),
+        )
         try:
             response = await service.Cancel(
                 container_pb2.CancelRequest(invocation_id="invocation"), None  # type: ignore[arg-type]

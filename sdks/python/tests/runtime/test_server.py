@@ -291,7 +291,7 @@ async def _service_events(
     return events
 
 
-def test_async_runtime_service_streams_partial_results_before_completion() -> None:
+def test_async_runtime_service_coalesces_pending_partial_results_before_completion() -> None:
     payload = {"job_id": "123", "job_url": "https://aap.example/jobs/123"}
     reporters: list[Any] = []
 
@@ -309,24 +309,110 @@ def test_async_runtime_service_streams_partial_results_before_completion() -> No
     finally:
         service.shutdown()
 
-    assert len(events) == 3
+    assert len(events) == 2
     assert events[0].progress.state == "progress"
-    assert events[0].progress.sequence == 1
-    assert events[0].progress.partial_result.is_last is False
-    assert json.loads(events[0].progress.partial_result.data_json) == payload
-    assert events[1].progress.state == "progress"
-    assert events[1].progress.sequence == 2
-    assert events[1].progress.partial_result.is_last is True
-    assert json.loads(events[1].progress.partial_result.data_json) == {
+    assert events[0].progress.sequence == 2
+    assert events[0].progress.partial_result.is_last is True
+    assert json.loads(events[0].progress.partial_result.data_json) == {
         **payload,
         "status": "running",
     }
-    assert events[2].WhichOneof("event") == "result"
+    assert events[1].WhichOneof("event") == "result"
     assert len(reporters) == 1
     reporter = reporters[0]
     assert reporter._closed
     reporter({"late": True})
-    assert len(events) == 3
+    assert len(events) == 2
+
+
+def test_async_stream_coalesces_pending_partial_results_for_a_slow_consumer() -> None:
+    from syntara_plugin.runtime.container import (
+        _PARTIAL_PROGRESS_WAKEUP,
+        _PartialProgressMailbox,
+    )
+
+    async def run() -> None:
+        outgoing: asyncio.Queue[Any] = asyncio.Queue()
+        mailbox = _PartialProgressMailbox(
+            lambda: outgoing.put_nowait(_PARTIAL_PROGRESS_WAKEUP)
+        )
+        for sequence in range(1, 1001):
+            mailbox.publish(
+                container_pb2.ExecutionEvent(
+                    invocation_id="invocation-1",
+                    progress=container_pb2.Progress(sequence=sequence, state="progress"),
+                )
+            )
+        credential = container_pb2.ExecuteServerMessage(
+            credential_request=container_pb2.CredentialRequest(
+                invocation_id="invocation-1", request_id="request-1", name="token"
+            )
+        )
+        terminal = container_pb2.ExecuteServerMessage(
+            event=container_pb2.ExecutionEvent(
+                invocation_id="invocation-1",
+                result=container_pb2.Result(output_schema_digest=REVISION),
+            )
+        )
+        outgoing.put_nowait(credential)
+        outgoing.put_nowait(terminal)
+        outgoing.put_nowait(None)
+
+        service = AsyncContainerRuntimeService(
+            StepRegistry({"step": lambda _: ContainerResult(REVISION, output={})})
+        )
+        messages = [
+            message
+            async for message in service._stream_messages(outgoing, mailbox)
+        ]
+        service.shutdown()
+
+        assert len(messages) == 3
+        assert messages[0].event.progress.sequence == 1000
+        assert messages[1] is credential
+        assert messages[2] is terminal
+
+    asyncio.run(run())
+
+
+def test_async_stream_suppresses_pending_progress_after_terminal_event() -> None:
+    from syntara_plugin.runtime.container import (
+        _PARTIAL_PROGRESS_WAKEUP,
+        _PartialProgressMailbox,
+    )
+
+    async def run() -> None:
+        outgoing: asyncio.Queue[Any] = asyncio.Queue()
+        mailbox = _PartialProgressMailbox(
+            lambda: outgoing.put_nowait(_PARTIAL_PROGRESS_WAKEUP)
+        )
+        terminal = container_pb2.ExecuteServerMessage(
+            event=container_pb2.ExecutionEvent(
+                invocation_id="invocation-1",
+                result=container_pb2.Result(output_schema_digest=REVISION),
+            )
+        )
+        outgoing.put_nowait(terminal)
+        mailbox.publish(
+            container_pb2.ExecutionEvent(
+                invocation_id="invocation-1",
+                progress=container_pb2.Progress(sequence=1, state="progress"),
+            )
+        )
+        outgoing.put_nowait(None)
+        service = AsyncContainerRuntimeService(
+            StepRegistry({"step": lambda _: ContainerResult(REVISION, output={})})
+        )
+
+        messages = [
+            message
+            async for message in service._stream_messages(outgoing, mailbox)
+        ]
+        service.shutdown()
+
+        assert messages == [terminal]
+
+    asyncio.run(run())
 
 
 def _run_openssl(*arguments: str) -> None:

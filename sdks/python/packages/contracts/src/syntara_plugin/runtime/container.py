@@ -12,6 +12,7 @@ import json
 import os
 import re
 import signal
+import traceback
 from _thread import LockType
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -59,6 +60,7 @@ _SYNC_RUNTIME_WORKER_SLOTS = BoundedSemaphore(_MAX_SYNC_INVOCATIONS)
 _PROGRESS_STATES = frozenset({"started", "heartbeat", "progress"})
 INCOMPLETE_STEP_MESSAGE = "The step did not complete."
 _CANCELLED_STEP_MESSAGE = "The step was cancelled."
+_PARTIAL_PROGRESS_WAKEUP = container_pb2.ExecuteServerMessage()
 
 # A platform-owned runner can handle any installed step type that the control
 # plane has already resolved to that runner. It is a health-advertisement
@@ -542,12 +544,16 @@ def _failure_for(invocation_id: str, error: Exception) -> container_pb2.Executio
 
 
 def _outcome_event(
-    invocation: ContainerInvocation, run: Callable[[], ContainerResult]
+    invocation: ContainerInvocation,
+    run: Callable[[], ContainerResult],
+    provider: CallbackCredentialProvider,
 ) -> container_pb2.ExecutionEvent:
     """Run the step and build its terminal event; ``BaseException`` propagates."""
     try:
         return terminal_execution_event(invocation, run())
     except Exception as error:
+        if not isinstance(error, (StepExecutionError, ContainerInvocationError)):
+            _log_unexpected_runtime_failure(provider, error)
         return _failure_for(invocation.invocation_id, error)
 
 
@@ -586,6 +592,25 @@ def _commit_sync_terminal(
     return True
 
 
+def _log_unexpected_runtime_failure(
+    provider: CallbackCredentialProvider, error: Exception
+) -> None:
+    """Log bounded stack frames without exception text or local values."""
+
+    frames = traceback.extract_tb(error.__traceback__, limit=16)
+    frame_summary = " <- ".join(
+        f"{re.sub(r'[^A-Za-z0-9_.<>-]', '_', frame.name)[:64]}:{frame.lineno}"
+        for frame in frames
+    )[-2048:]
+    exception_name = re.sub(r"[^A-Za-z0-9_.]", "_", type(error).__name__)[:128]
+    provider._public_toolbox.log(
+        "ERROR",
+        "The step raised an unexpected runtime exception.",
+        {"exception_type": exception_name or "Exception", "traceback_frames": frame_summary},
+        event_name="runtime.unexpected_failure",
+    )
+
+
 def _encode_partial_result(value: Mapping[str, Any]) -> tuple[bytes, dict[str, Any]]:
     """Snapshot and canonically encode one bounded partial-result data object."""
 
@@ -603,6 +628,37 @@ def _encode_partial_result(value: Mapping[str, Any]) -> tuple[bytes, dict[str, A
     if len(encoded) > MAX_PARTIAL_RESULT_BYTES:
         raise ValueError("partial result exceeds the 16384-byte limit")
     return encoded, snapshot
+
+
+class _PartialProgressMailbox:
+    """Keep only the newest pending partial event and one queue wakeup."""
+
+    def __init__(self, notify: Callable[[], None]) -> None:
+        self._notify = notify
+        self._lock = Lock()
+        self._pending: container_pb2.ExecutionEvent | None = None
+        self._notified = False
+
+    def publish(self, event: container_pb2.ExecutionEvent) -> None:
+        notify = False
+        with self._lock:
+            self._pending = event
+            if not self._notified:
+                self._notified = True
+                notify = True
+        if notify:
+            try:
+                self._notify()
+            except Exception:
+                with self._lock:
+                    self._notified = False
+
+    def take(self) -> container_pb2.ExecutionEvent | None:
+        with self._lock:
+            event = self._pending
+            self._pending = None
+            self._notified = False
+            return event
 
 
 class _PartialResultReporter:
@@ -625,7 +681,9 @@ class _PartialResultReporter:
         """Attach the installed output-schema check before step execution."""
 
         with self._lock:
-            if self._closed or self._sequence:
+            if self._closed:
+                return
+            if self._sequence:
                 raise RuntimeError("partial-result validation must be configured before reporting")
             self._validator = validator
 
@@ -638,7 +696,10 @@ class _PartialResultReporter:
             if not isinstance(is_last, bool):
                 raise TypeError("is_last must be a boolean")
             encoded, snapshot = _encode_partial_result(data)
-            if self._validator is not None:
+            # An empty final marker signals that no further partial data is
+            # available; it is not a partial value constrained by the result
+            # schema.
+            if self._validator is not None and not (is_last and not snapshot):
                 self._validator(snapshot)
             self._sequence += 1
             self._send(
@@ -729,7 +790,9 @@ def _run_sync_step(
     terminal_lock: LockType,
 ) -> None:
     try:
-        event = _outcome_event(invocation, lambda: handler(invocation))
+        event = _outcome_event(
+            invocation, lambda: handler(invocation), provider
+        )
     except BaseException:
         provider.close(discard_logs=True)
         raise
@@ -786,7 +849,9 @@ class ContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         cancellation: Event | None = None
         provider: CallbackCredentialProvider | None = None
         partial_result_reporter: _PartialResultReporter | None = None
+        partial_progress_mailbox: _PartialProgressMailbox | None = None
         outgoing: Queue[container_pb2.ExecuteServerMessage | None] = Queue()
+        terminal_event_seen = False
         # Keep each terminal event adjacent to its stream terminator.
         terminal_lock = Lock()
         try:
@@ -811,9 +876,12 @@ class ContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
             )
             provider._defer_log_finalization = True
             object.__setattr__(invocation, "credential_provider", provider)
+            partial_progress_mailbox = _PartialProgressMailbox(
+                lambda: outgoing.put(_PARTIAL_PROGRESS_WAKEUP)
+            )
             partial_result_reporter = _new_partial_result_reporter(
                 invocation_id,
-                lambda event: outgoing.put(container_pb2.ExecuteServerMessage(event=event)),
+                partial_progress_mailbox.publish,
             )
             object.__setattr__(
                 invocation,
@@ -859,8 +927,22 @@ class ContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
                                 scan_logs=True,
                             )
                             message = outgoing.get_nowait()
+                if message is _PARTIAL_PROGRESS_WAKEUP:
+                    event = (
+                        partial_progress_mailbox.take()
+                        if partial_progress_mailbox is not None
+                        else None
+                    )
+                    if event is not None and not terminal_event_seen:
+                        yield container_pb2.ExecuteServerMessage(event=event)
+                    continue
                 if message is None:
                     break
+                if (
+                    message.WhichOneof("message") == "event"
+                    and message.event.WhichOneof("event") in {"result", "failure"}
+                ):
+                    terminal_event_seen = True
                 yield message
         except StopIteration:
             return
@@ -1505,8 +1587,8 @@ class ContainerClient:
     def health(self, *, timeout_seconds: float | None = None) -> tuple[str, ...]:
         """Check the ABI identifier and return the advertised step type identities.
 
-        Matching identifiers do not distinguish the earlier unary Execute
-        protocol from the current bidirectional v1alpha1 protocol.
+        The protobuf package path stays at v1alpha1 for route compatibility;
+        this client requires the v1alpha2 ``runtime_abi`` value before Execute.
         """
 
         return self.health_report(timeout_seconds=timeout_seconds).step_revision_ids
@@ -1640,6 +1722,7 @@ class ContainerClient:
                 add_done_callback(lambda: bridge.close(cancelled=bridge.has_pending))
             saw_log_batch = False
             saw_last_partial_result = False
+            last_progress_sequence = 0
             for message in call:
                 if message.WhichOneof("message") == "log_batch":
                     log_batch = self._read_log_batch(
@@ -1656,6 +1739,10 @@ class ContainerClient:
                     message, bridge, invocation.invocation_id, saw_terminal
                 )
                 if event is not None:
+                    if isinstance(event, ContainerProgress):
+                        if event.sequence <= last_progress_sequence:
+                            raise _protocol_error()
+                        last_progress_sequence = event.sequence
                     if isinstance(event, ContainerProgress) and event.partial_result is not None:
                         if saw_last_partial_result:
                             raise _protocol_error()

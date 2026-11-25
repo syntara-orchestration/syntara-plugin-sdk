@@ -16,12 +16,17 @@ partial-result update. The Python step API is
 exposes the flag and data as a `ContainerPartialResult`.
 
 Each `data` value is a JSON object with at most 32 top-level members and a
-canonical encoding limited to 16384 bytes. The runtime validates partial data
-against the declared output schema while allowing object properties to be
-omitted; supplied properties and values must conform, and supplied arrays must
-meet their complete array schema. Conditional schemas require the branch
-discriminator alongside any branch-specific fields. Empty objects are allowed,
-including for an `isLast: true` marker when no partial data was available.
+canonical encoding limited to 16384 bytes. Shared partial-schema conformance
+fixtures define the cross-language validation rules: object completeness
+constraints are relaxed, supplied properties retain their schemas, local
+pointer and anchor references are resolved, conditional branch fields require
+their discriminator, and supplied arrays retain all constraints. Incomplete
+object-valued `oneOf` branches are treated as `anyOf` for partial validation,
+so a partial may match multiple branches; terminal output still uses the
+unmodified schema. An empty object with `isLast: true` is a no-data signal and
+bypasses output-schema validation. An empty non-final update is schema checked.
+The runtime coalesces pending snapshots when a host is slow and retains only
+the newest waiting update; progress sequence gaps are expected.
 After the final marker,
 the SDK step API rejects another partial-result report. Partial data does not
 end an invocation or replace the step's declared output. The terminal output
@@ -36,8 +41,11 @@ callback envelope.
 The container ABI advances to `syntara.container/v1alpha2`. The partial-result
 structure requires host support to expose its contents and final-update marker,
 so the ABI version makes support explicit and requires the host and workload
-to upgrade together. Local SDK progress callbacks recursively scrub known input
-and credential values from the structured data.
+to upgrade together. Keep the protobuf service package path at
+`syntara.container.v1alpha1` so older clients can call `Health` and reject the
+new ABI before `Execute`; `runtime_abi` is the authoritative compatibility
+check. Local SDK progress callbacks recursively scrub known input and
+credential values from the structured data.
 
 ## Consequences
 

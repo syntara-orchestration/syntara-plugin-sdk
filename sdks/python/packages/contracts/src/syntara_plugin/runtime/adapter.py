@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, MutableMapping
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import unquote
 
@@ -59,16 +59,22 @@ _PARTIAL_SCHEMA_SINGLE_KEYWORDS = frozenset(
 def _is_partial_object_schema(
     schema: Mapping[str, Any],
     root_schema: Mapping[str, Any] | None = None,
-    seen_references: frozenset[str] = frozenset(),
+    seen_references: frozenset[tuple[int, str]] = frozenset(),
+    resource_root: Mapping[str, Any] | None = None,
 ) -> bool:
     """Whether a schema node describes an object view that may be incomplete."""
 
     reference = schema.get("$ref")
     root = schema if root_schema is None else root_schema
-    if isinstance(reference, str) and reference not in seen_references:
-        target = _resolve_local_schema(root, reference)
-        if isinstance(target, Mapping):
-            return _is_partial_object_schema(target, root, seen_references | {reference})
+    resource = _schema_resource(schema, resource_root or root)
+    if isinstance(reference, str):
+        reference_key = (id(resource), reference)
+        if reference_key not in seen_references:
+            target = _resolve_local_schema(root, reference, resource)
+            if isinstance(target, Mapping):
+                return _is_partial_object_schema(
+                    target, root, seen_references | {reference_key}, resource
+                )
     schema_type = schema.get("type")
     if schema_type == "object" or (
         isinstance(schema_type, list) and "object" in schema_type
@@ -92,7 +98,8 @@ def _is_partial_object_schema(
         return True
     all_of = schema.get("allOf")
     if isinstance(all_of, list) and any(
-        isinstance(branch, Mapping) and _is_partial_object_schema(branch, root, seen_references)
+        isinstance(branch, Mapping)
+        and _is_partial_object_schema(branch, root, seen_references, resource)
         for branch in all_of
     ):
         return True
@@ -100,7 +107,7 @@ def _is_partial_object_schema(
         branches = schema.get(keyword)
         if isinstance(branches, list) and branches and all(
             isinstance(branch, Mapping)
-            and _is_partial_object_schema(branch, root, seen_references)
+            and _is_partial_object_schema(branch, root, seen_references, resource)
             for branch in branches
         ):
             return True
@@ -122,15 +129,83 @@ class ResultObjectStore(Protocol):
         ...
 
 
-def _resolve_local_schema(root_schema: Mapping[str, Any], reference: str) -> Any | None:
-    """Resolve a local JSON Pointer reference against its output schema."""
+def _schema_resource(
+    schema: Any, current_resource: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """Return the nearest schema resource root for a schema node."""
 
-    if reference == "#":
-        return root_schema
-    if not reference.startswith("#/"):
+    if isinstance(schema, Mapping) and "$id" in schema:
+        return schema
+    return current_resource
+
+
+def _resolve_local_schema(
+    root_schema: Mapping[str, Any],
+    reference: str,
+    resource_root: Mapping[str, Any] | None = None,
+) -> Any | None:
+    """Resolve a local JSON Pointer or anchor against its output schema."""
+
+    if not reference.startswith("#"):
         return None
-    current: Any = root_schema
-    for raw_segment in unquote(reference[2:]).split("/"):
+    fragment = unquote(reference[1:])
+    resource = root_schema if resource_root is None else resource_root
+    if not fragment:
+        return resource
+
+    if not fragment.startswith("/"):
+        seen: set[int] = set()
+
+        def find_anchor(schema: Any) -> Any | None:
+            if not isinstance(schema, Mapping) or id(schema) in seen:
+                return None
+            seen.add(id(schema))
+            if schema is not resource and "$id" in schema:
+                return None
+            if schema.get("$anchor") == fragment:
+                return schema
+            for keyword in (
+                "$defs",
+                "definitions",
+                "properties",
+                "patternProperties",
+                "dependentSchemas",
+            ):
+                children = schema.get(keyword)
+                if isinstance(children, Mapping):
+                    for child in children.values():
+                        found = find_anchor(child)
+                        if found is not None:
+                            return found
+            for keyword in (
+                "additionalProperties",
+                "unevaluatedProperties",
+                "unevaluatedItems",
+                "propertyNames",
+                "items",
+                "contains",
+                "contentSchema",
+                "not",
+                "if",
+                "then",
+                "else",
+            ):
+                found = find_anchor(schema.get(keyword))
+                if found is not None:
+                    return found
+            for keyword in ("allOf", "anyOf", "oneOf", "prefixItems"):
+                children = schema.get(keyword)
+                if isinstance(children, list):
+                    for child in children:
+                        found = find_anchor(child)
+                        if found is not None:
+                            return found
+            return None
+
+        return find_anchor(resource)
+
+    current: Any = resource
+    for raw_segment in fragment[1:].split("/"):
         segment = raw_segment.replace("~1", "/").replace("~0", "~")
         if not isinstance(current, Mapping) or segment not in current:
             return None
@@ -138,69 +213,261 @@ def _resolve_local_schema(root_schema: Mapping[str, Any], reference: str) -> Any
     return current
 
 
+def _conditional_schema_members(
+    schema: Any,
+    root_schema: Mapping[str, Any],
+    seen_references: frozenset[tuple[int, str]] = frozenset(),
+    resource_root: Mapping[str, Any] | None = None,
+) -> set[str]:
+    """Collect the object members a conditional schema uses at this level."""
+
+    if not isinstance(schema, Mapping):
+        return set()
+    resource = _schema_resource(schema, resource_root or root_schema)
+    reference = schema.get("$ref")
+    if isinstance(reference, str):
+        reference_key = (id(resource), reference)
+        if reference_key not in seen_references:
+            target = _resolve_local_schema(root_schema, reference, resource)
+            if isinstance(target, Mapping):
+                return _conditional_schema_members(
+                    target, root_schema, seen_references | {reference_key}, resource
+                ) | _conditional_schema_members(
+                    {key: value for key, value in schema.items() if key != "$ref"},
+                    root_schema,
+                    seen_references,
+                    resource,
+                )
+    members = {
+        name for name in schema.get("required", []) if isinstance(name, str)
+    }
+    properties = schema.get("properties")
+    if isinstance(properties, Mapping):
+        members.update(name for name in properties if isinstance(name, str))
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        branches = schema.get(keyword)
+        if isinstance(branches, list):
+            for branch in branches:
+                members.update(
+                    _conditional_schema_members(
+                        branch, root_schema, seen_references, resource
+                    )
+                )
+    return members
+
+
+def _conditional_property_schemas(
+    schema: Any,
+    root_schema: Mapping[str, Any],
+    seen_references: frozenset[tuple[int, str]] = frozenset(),
+    resource_root: Mapping[str, Any] | None = None,
+) -> dict[str, list[Any]]:
+    """Collect same-level property declarations from conditional branches."""
+
+    if not isinstance(schema, Mapping):
+        return {}
+    resource = _schema_resource(schema, resource_root or root_schema)
+    reference = schema.get("$ref")
+    if isinstance(reference, str):
+        reference_key = (id(resource), reference)
+        if reference_key not in seen_references:
+            target = _resolve_local_schema(root_schema, reference, resource)
+            if isinstance(target, Mapping):
+                properties = _conditional_property_schemas(
+                    target, root_schema, seen_references | {reference_key}, resource
+                )
+                siblings = {
+                    key: value for key, value in schema.items() if key != "$ref"
+                }
+                for name, values in _conditional_property_schemas(
+                    siblings, root_schema, seen_references, resource
+                ).items():
+                    properties.setdefault(name, []).extend(values)
+                return properties
+    properties: dict[str, list[Any]] = {}
+    declared = schema.get("properties")
+    if isinstance(declared, Mapping):
+        properties.update({name: [subschema] for name, subschema in declared.items()})
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        branches = schema.get(keyword)
+        if isinstance(branches, list):
+            for branch in branches:
+                for name, values in _conditional_property_schemas(
+                    branch, root_schema, seen_references, resource
+                ).items():
+                    properties.setdefault(name, []).extend(values)
+    return properties
+
+
+def _conditional_partial_guard(
+    schema: Mapping[str, Any],
+    root_schema: Mapping[str, Any],
+    resource_root: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Require a selector when a partial object supplies branch-specific fields."""
+
+    condition = schema.get("if")
+    then_schema = schema.get("then")
+    else_schema = schema.get("else")
+    if not isinstance(condition, Mapping) or not (
+        isinstance(then_schema, Mapping) or isinstance(else_schema, Mapping)
+    ):
+        return None
+    selectors = _conditional_schema_members(condition, root_schema, resource_root=resource_root)
+    if not selectors:
+        return None
+    then_members = _conditional_schema_members(
+        then_schema, root_schema, resource_root=resource_root
+    )
+    else_members = _conditional_schema_members(
+        else_schema, root_schema, resource_root=resource_root
+    )
+    branch_members = then_members ^ else_members
+    then_properties = _conditional_property_schemas(
+        then_schema, root_schema, resource_root=resource_root
+    )
+    else_properties = _conditional_property_schemas(
+        else_schema, root_schema, resource_root=resource_root
+    )
+    for name in then_members & else_members:
+        if then_properties.get(name, []) != else_properties.get(name, []):
+            branch_members.add(name)
+    branch_members.difference_update(selectors)
+    if not branch_members:
+        return None
+    branch_field_present = {
+        "not": {
+            "anyOf": [{"required": [name]} for name in sorted(branch_members)]
+        }
+    }
+    selector_present = {"required": sorted(selectors)}
+    return {"anyOf": [branch_field_present, selector_present]}
+
+
+def _attach_partial_resource_definitions(
+    partial: Any,
+    resource: Mapping[str, Any],
+    partial_definitions: dict[int, tuple[Mapping[str, Any], dict[str, Any]]],
+) -> None:
+    """Attach generated recursive definitions to their owning schema resource."""
+
+    resource_entry = partial_definitions.get(id(resource))
+    if resource_entry is None or not resource_entry[1] or not isinstance(partial, MutableMapping):
+        return
+
+    source_resource, generated_definitions = resource_entry
+    source_definitions = source_resource.get("$defs")
+    partial_resource_definitions = partial.get("$defs")
+    definitions = (
+        dict(source_definitions) if isinstance(source_definitions, Mapping) else {}
+    )
+    if isinstance(partial_resource_definitions, Mapping):
+        definitions.update(partial_resource_definitions)
+    definitions.update(generated_definitions)
+    partial["$defs"] = definitions
+    if isinstance(source_resource, MutableMapping):
+        source_resource["$defs"] = definitions
+
+
 def _partial_schema(
     schema: Any,
     root_schema: Mapping[str, Any] | None = None,
-    seen_references: frozenset[str] = frozenset(),
-    partial_definitions: dict[str, Any] | None = None,
-    partial_reference_names: dict[str, str] | None = None,
+    seen_references: frozenset[tuple[int, str]] = frozenset(),
+    partial_definitions: dict[int, tuple[Mapping[str, Any], dict[str, Any]]] | None = None,
+    partial_reference_names: dict[tuple[int, str], str] | None = None,
+    resource_root: Mapping[str, Any] | None = None,
 ) -> Any:
     """Build a schema for partial objects, relaxing object completeness only."""
 
     if not isinstance(schema, Mapping):
         return schema
     root = root_schema or schema
+    resource = _schema_resource(schema, resource_root or root)
     partial_defs = partial_definitions if partial_definitions is not None else {}
     partial_names = partial_reference_names if partial_reference_names is not None else {}
     reference = schema.get("$ref")
     if isinstance(reference, str):
-        target = _resolve_local_schema(root, reference)
-        if isinstance(target, Mapping) and reference in seen_references:
-            partial_name = partial_names.get(reference)
+        reference_key = (id(resource), reference)
+        target = _resolve_local_schema(root, reference, resource)
+        if isinstance(target, Mapping) and reference_key in seen_references:
+            partial_name = partial_names.get(reference_key)
             if partial_name is None:
                 name_index = len(partial_names)
                 partial_name = f"__syntara_partial_{name_index}"
-                while partial_name in root.get("$defs", {}) or partial_name in partial_defs:
+                resource_entry = partial_defs.get(id(resource))
+                if resource_entry is None:
+                    resource_entry = (resource, {})
+                    partial_defs[id(resource)] = resource_entry
+                resource_definitions = resource_entry[1]
+                declared_definitions = resource.get("$defs", {})
+                while (
+                    isinstance(declared_definitions, Mapping)
+                    and partial_name in declared_definitions
+                ) or partial_name in resource_definitions:
                     name_index += 1
                     partial_name = f"__syntara_partial_{name_index}"
-                partial_names[reference] = partial_name
-                partial_defs[partial_name] = {}
-                partial_defs[partial_name] = _partial_schema(
+                partial_names[reference_key] = partial_name
+                resource_definitions[partial_name] = {}
+                resource_definitions[partial_name] = _partial_schema(
                     target,
                     root,
                     seen_references,
                     partial_defs,
                     partial_names,
+                    resource,
                 )
             partial_reference = {"$ref": f"#/$defs/{partial_name}"}
             siblings = {
                 keyword: value for keyword, value in schema.items() if keyword != "$ref"
             }
             if siblings:
-                return {
+                result = {
                     "allOf": [
                         partial_reference,
-                        _partial_schema(siblings, root, seen_references, partial_defs, partial_names),
+                        _partial_schema(
+                            siblings,
+                            root,
+                            seen_references,
+                            partial_defs,
+                            partial_names,
+                            resource,
+                        ),
                     ]
                 }
-            return partial_reference
-        if isinstance(target, Mapping) and reference not in seen_references:
+            else:
+                result = partial_reference
+            if schema is resource:
+                _attach_partial_resource_definitions(result, resource, partial_defs)
+            return result
+        if isinstance(target, Mapping) and reference_key not in seen_references:
             expanded = _partial_schema(
                 target,
                 root,
-                seen_references | {reference},
+                seen_references | {reference_key},
                 partial_defs,
                 partial_names,
+                resource,
             )
             siblings = {keyword: value for keyword, value in schema.items() if keyword != "$ref"}
             if siblings:
-                return {
+                result = {
                     "allOf": [
                         expanded,
-                        _partial_schema(siblings, root, seen_references, partial_defs, partial_names),
+                        _partial_schema(
+                            siblings,
+                            root,
+                            seen_references,
+                            partial_defs,
+                            partial_names,
+                            resource,
+                        ),
                     ]
                 }
-            return expanded
+            else:
+                result = expanded
+            if schema is resource:
+                _attach_partial_resource_definitions(result, resource, partial_defs)
+            return result
     partial: dict[str, Any] = {}
     for keyword, value in schema.items():
         if keyword in {"required", "minProperties", "dependentRequired"}:
@@ -212,14 +479,24 @@ def _partial_schema(
         elif keyword in _PARTIAL_SCHEMA_MAP_KEYWORDS and isinstance(value, Mapping):
             partial[keyword] = {
                 name: _partial_schema(
-                    subschema, root, seen_references, partial_defs, partial_names
+                    subschema,
+                    root,
+                    seen_references,
+                    partial_defs,
+                    partial_names,
+                    resource,
                 )
                 for name, subschema in value.items()
             }
         elif keyword in _PARTIAL_SCHEMA_LIST_KEYWORDS and isinstance(value, list):
             transformed = [
                 _partial_schema(
-                    subschema, root, seen_references, partial_defs, partial_names
+                    subschema,
+                    root,
+                    seen_references,
+                    partial_defs,
+                    partial_names,
+                    resource,
                 )
                 for subschema in value
             ]
@@ -227,8 +504,8 @@ def _partial_schema(
                 isinstance(original, Mapping)
                 and isinstance(partial_branch, Mapping)
                 and (
-                    _is_partial_object_schema(original, root)
-                    or _is_partial_object_schema(partial_branch, root)
+                    _is_partial_object_schema(original, root, resource_root=resource)
+                    or _is_partial_object_schema(partial_branch, root, resource_root=resource)
                 )
                 for original, partial_branch in zip(value, transformed, strict=True)
             )
@@ -248,7 +525,7 @@ def _partial_schema(
                 partial[keyword] = transformed
         elif keyword in _PARTIAL_SCHEMA_SINGLE_KEYWORDS:
             partial[keyword] = _partial_schema(
-                value, root, seen_references, partial_defs, partial_names
+                value, root, seen_references, partial_defs, partial_names, resource
             )
         elif keyword in {"not", "if", "items", "prefixItems", "contains"}:
             # These schemas define exclusions, branch selection, or complete
@@ -257,6 +534,13 @@ def _partial_schema(
             partial[keyword] = value
         else:
             partial[keyword] = value
+    conditional_guard = _conditional_partial_guard(schema, root, resource)
+    if conditional_guard is not None:
+        constraints = partial.setdefault("allOf", [])
+        if isinstance(constraints, list):
+            constraints.append(conditional_guard)
+    if schema is resource:
+        _attach_partial_resource_definitions(partial, resource, partial_defs)
     return partial
 
 
@@ -266,7 +550,9 @@ def _partial_result_validator(
     """Build a validator that accepts schema-compatible partial object views."""
 
     source_schema = _thaw_json_document(output_schema)
-    partial_definitions: dict[str, Any] = {}
+    partial_definitions: dict[
+        int, tuple[Mapping[str, Any], dict[str, Any]]
+    ] = {}
     partial_schema = _partial_schema(
         source_schema,
         source_schema,
@@ -275,11 +561,12 @@ def _partial_result_validator(
     )
     for keyword in ("$defs", "definitions"):
         if keyword in source_schema:
-            partial_schema.setdefault(keyword, source_schema[keyword])
-    if partial_definitions:
-        definitions = dict(partial_schema.get("$defs", {}))
-        definitions.update(partial_definitions)
-        partial_schema["$defs"] = definitions
+            if keyword == "$defs" and isinstance(partial_schema.get(keyword), Mapping):
+                definitions = dict(source_schema[keyword])
+                definitions.update(partial_schema[keyword])
+                partial_schema[keyword] = definitions
+            else:
+                partial_schema.setdefault(keyword, source_schema[keyword])
     validator = build_validator(partial_schema)
 
     def validate(data: Mapping[str, Any]) -> None:
