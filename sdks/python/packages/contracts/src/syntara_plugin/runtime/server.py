@@ -39,8 +39,11 @@ from .container import (
     StepRegistry,
     _cancelled_event,
     _failure_for,
+    _close_partial_result_reporter,
     _log_notification,
     add_container_runtime_service,
+    _new_partial_result_reporter,
+    _PartialResultReporter,
     failure_event,
     invocation_from_request,
     terminal_execution_event,
@@ -204,7 +207,10 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
             raise ValueError("max_concurrent_steps must be positive")
         self._steps = steps
         self._runtime_components = tuple(dict(item) for item in runtime_components)
-        self._active: dict[str, tuple[Event, CallbackCredentialProvider, asyncio.Queue[Any]]] = {}
+        self._active: dict[
+            str,
+            tuple[Event, CallbackCredentialProvider, asyncio.Queue[Any], _PartialResultReporter],
+        ] = {}
         self._step_executor = _DaemonStepWorkerPool(max_concurrent_steps)
         self._step_slots = BoundedSemaphore(max_concurrent_steps)
         self._shutdown = False
@@ -270,15 +276,38 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         )
         session.provider = provider
         object.__setattr__(invocation, "credential_provider", provider)
-        self._register_invocation(session.invocation_id, cancellation, provider, session.outgoing)
+
+        def send_partial_result(event: container_pb2.ExecutionEvent) -> None:
+            try:
+                loop.call_soon_threadsafe(
+                    session.outgoing.put_nowait,
+                    container_pb2.ExecuteServerMessage(event=event),
+                )
+            except RuntimeError:
+                # The stream may have ended while a handler was still running.
+                # Reporting is best-effort and never waits for host delivery.
+                pass
+
+        partial_result_reporter = _new_partial_result_reporter(
+            session.invocation_id, send_partial_result
+        )
+        object.__setattr__(invocation, "_partial_result_reporter", partial_result_reporter)
+        self._register_invocation(
+            session.invocation_id, cancellation, provider, session.outgoing,
+            partial_result_reporter,
+        )
 
         # grpc.aio keeps done callbacks reachable after the RPC ends, so the
         # callback must not hold the provider (and through it the invocation,
         # session and log state) strongly, or every invocation stays alive.
         cancellation_signal = invocation.cancellation
         provider_ref = weakref.ref(provider)
+        partial_result_reporter_ref = weakref.ref(partial_result_reporter)
 
         def close() -> None:
+            reporter = partial_result_reporter_ref()
+            if reporter is not None:
+                reporter.close()
             cancellation_signal.set()
             current = provider_ref()
             if current is not None:
@@ -388,6 +417,7 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
                     provider.receive_host(message.host_response)
                     continue
                 if kind != "credential_response":
+                    _close_partial_result_reporter(invocation)
                     await AsyncContainerRuntimeService._commit_cancellation(
                         invocation.invocation_id, invocation.cancellation, provider, outgoing
                     )
@@ -444,6 +474,8 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         except BaseException:
             provider.close(discard_logs=True)
             raise
+        finally:
+            _close_partial_result_reporter(invocation)
         claimed = provider._claim_terminal(lambda: event)
         if claimed is None:
             return
@@ -460,7 +492,8 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         active = self._active.get(request.invocation_id)
         if active is None:
             return container_pb2.CancelResponse(accepted=False)
-        cancellation, provider, outgoing = active
+        cancellation, provider, outgoing, reporter = active
+        reporter.close()
         await self._commit_cancellation(request.invocation_id, cancellation, provider, outgoing)
         return container_pb2.CancelResponse(accepted=True)
 
@@ -469,7 +502,8 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         if self._shutdown:
             return
         self._shutdown = True
-        for invocation_id, (cancellation, provider, outgoing) in self._active.copy().items():
+        for invocation_id, (cancellation, provider, outgoing, reporter) in self._active.copy().items():
+            reporter.close()
             event = provider._claim_terminal(partial(_cancelled_event, invocation_id))
             if event is None:
                 continue
@@ -504,6 +538,7 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         cancellation: Event,
         provider: CallbackCredentialProvider,
         outgoing: asyncio.Queue[Any],
+        reporter: _PartialResultReporter,
     ) -> None:
         if invocation_id in self._active:
             raise ContainerInvocationError(
@@ -511,7 +546,7 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
                 "The step is already running.",
                 outcome="not_started",
             )
-        self._active[invocation_id] = (cancellation, provider, outgoing)
+        self._active[invocation_id] = (cancellation, provider, outgoing, reporter)
 
     def _unregister_invocation(self, invocation_id: str, cancellation: Event) -> None:
         active = self._active.get(invocation_id)
