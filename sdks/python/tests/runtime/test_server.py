@@ -1355,3 +1355,117 @@ def test_serve_runtime_waits_for_grace_before_revoking_invocations(monkeypatch: 
         assert revoked
 
     asyncio.run(scenario())
+
+
+def _occupied_runtime_config(tmp_path: Path) -> tuple[RuntimeServerConfig, socket.socket]:
+    """One runtime config whose TCP listener address another socket holds.
+
+    The caller must close the returned blocker, which stays bound for the
+    duration of the failed construction under test.
+    """
+    certificate, key, client_ca, _client_certificate, _client_key = _generate_tls_material(tmp_path)
+    blocker = socket.socket()
+    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    port = blocker.getsockname()[1]
+    config = RuntimeServerConfig(
+        bindings_factory=f"{__name__}:create_bindings",
+        resolved_execution_path=resolved_file(tmp_path, EchoStep),
+        address=f"127.0.0.1:{port}",
+        tls_certificate=certificate,
+        tls_key=key,
+        tls_client_ca=client_ca,
+    )
+    return config, blocker
+
+
+def test_runtime_server_bind_failure_is_reported_as_server_error(
+    tmp_path: Path,
+) -> None:
+    # Current grpc releases raise a raw RuntimeError from add_secure_port on a
+    # failed bind; the hardened path promises RuntimeServerError.
+    config, blocker = _occupied_runtime_config(tmp_path)
+    try:
+
+        async def scenario() -> None:
+            with pytest.raises(RuntimeServerError, match="could not bind"):
+                create_runtime_server(config)
+
+        asyncio.run(scenario())
+    finally:
+        blocker.close()
+
+
+def _record_aio_discard(monkeypatch: pytest.MonkeyPatch) -> tuple[list[bool], list[object]]:
+    """Record AsyncContainerRuntimeService.shutdown and server.stop calls.
+
+    ``grpc.aio.Server`` is only the abstract interface; the concrete server
+    comes from the ``grpc.aio.server`` factory, so each created instance's
+    ``stop`` is wrapped at the instance level.
+    """
+
+    shutdown_calls: list[bool] = []
+    stop_calls: list[object] = []
+    original_shutdown = AsyncContainerRuntimeService.shutdown
+    original_server_factory = grpc.aio.server
+
+    def shutdown(self) -> None:
+        original_shutdown(self)
+        shutdown_calls.append(True)
+
+    def recording_server(*args, **kwargs):
+        server = original_server_factory(*args, **kwargs)
+        original_stop = server.stop
+
+        async def stop(grace=None) -> None:
+            stop_calls.append(grace)
+            await original_stop(grace)
+
+        server.stop = stop
+        return server
+
+    monkeypatch.setattr(AsyncContainerRuntimeService, "shutdown", shutdown)
+    monkeypatch.setattr(grpc.aio, "server", recording_server)
+    return shutdown_calls, stop_calls
+
+
+def test_runtime_server_bind_failure_stops_the_server_and_service(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shutdown_calls, stop_calls = _record_aio_discard(monkeypatch)
+    config, blocker = _occupied_runtime_config(tmp_path)
+    try:
+
+        async def scenario() -> None:
+            with pytest.raises(RuntimeServerError, match="could not bind"):
+                create_runtime_server(config)
+            # Let the stop scheduled on the running loop complete.
+            await asyncio.sleep(0)
+
+        asyncio.run(scenario())
+    finally:
+        blocker.close()
+    assert shutdown_calls, "the failed construction must shut the service down"
+    assert stop_calls, "the failed construction must stop the server"
+
+
+def test_runtime_server_bind_failure_stops_the_server_from_sync_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shutdown_calls, stop_calls = _record_aio_discard(monkeypatch)
+    config, blocker = _occupied_runtime_config(tmp_path)
+    loop = asyncio.new_event_loop()
+    try:
+        # A sync caller builds the server on a current, not-running loop.
+        asyncio.set_event_loop(loop)
+        with pytest.raises(RuntimeServerError, match="could not bind"):
+            create_runtime_server(config)
+    finally:
+        asyncio.set_event_loop(None)
+        loop.close()
+        blocker.close()
+    assert shutdown_calls, "the failed construction must shut the service down"
+    assert stop_calls, "the failed construction must stop the server"
