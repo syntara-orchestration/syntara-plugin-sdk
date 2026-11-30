@@ -149,7 +149,7 @@ and then to [Package](#package-the-plugin).
 
 Decide whether a capability is one step type or several step types now, because the
 decision shapes your contracts. For guidance, see
-[One opaque step type or several workflow steps](#one-opaque-step-type-or-several-workflow-steps).
+[One opaque step type or several workflow step types](#one-opaque-step-type-or-several-workflow-step-types).
 
 ## Declare the contract
 
@@ -410,12 +410,15 @@ such a schema too, so a hand-authored manifest cannot reintroduce the bug.
 > credentials belong in an
 > [`IntegrationType`](plugin-language.md#kind-integrationtype) and its
 > [`CredentialRecipe`](plugin-language.md#kind-credentialrecipe), and
-> `syntara-plugin run --credential` delivers one of those locally as a
-> read-only file; see
-> [Supplying credentials](running-locally.md#supplying-credentials).
-> Production delivery by the Execution Plane, and the typed accessor a step
-> type would use to read the file, are still follow-on work. Either way, do not
-> copy the example's `api_token` input for real credentials.
+> `syntara-plugin run --credential` delivers one of those locally through the
+> same invocation callback used in production. See
+> [Supplying credentials](running-locally.md#supplying-credentials). A step
+> type reads a delivered credential through the invocation-scoped
+> `context.credential(name).read()` accessor. See
+> [credential access](runtime-and-oci.md#credential-access). Do not copy the
+> example's `api_token` input for real credentials. What the SDK's
+> credential scan does and does not prevent is stated in the
+> [credential scan security boundary](credential-scan-boundary.md).
 
 For every manifest field, see the
 [Plugin language reference](plugin-language.md).

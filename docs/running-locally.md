@@ -199,9 +199,13 @@ over `--input` so secret values stay out of your shell history and other
 local users' view of `/proc/<pid>/cmdline` in the first place. When a
 managed container dies before becoming healthy, its last log lines are
 printed to explain why; those lines come from the image itself and are
-secret-scrubbed — each full line, before any length limit is applied — so
-a credential the workload printed as it died cannot leak, though anything
-else the image printed is carried through.
+secret-scrubbed, each full line before any length limit is applied, so a
+credential the workload printed as it died is scrubbed from them. Scrubbing
+reduces disclosure but can miss transformed values, and anything else the
+image printed is carried through. This scrubbing is display-only.
+The separate runtime credential scan, and what neither one catches when a
+value is transformed, is described in the
+[credential scan security boundary](credential-scan-boundary.md).
 
 ## Supplying credentials
 

@@ -17,6 +17,7 @@ Choose the guide that matches what you are doing.
 | See what an SDK change does to the maintained step types | [Step type compatibility check](step-type-compatibility.md) |
 | Prepare or approve a Python package release | [Release guide](releasing.md) |
 | Understand the OCI artifact and container ABI boundaries | [Runtime and OCI model](runtime-and-oci.md) |
+| Understand what the credential scan does and does not prevent | [Credential scan security boundary](credential-scan-boundary.md) |
 | Understand the current SDK architecture and review boundaries | [Architecture overview](architecture/overview.md) |
 
 ## Normative sources

@@ -227,7 +227,7 @@ attributes.
   runs and test-only paths are exceptions. Callback access is limited to
   declared credentials and invocation lifetime. The runtime bounds reads and
   scans outcomes for values it has delivered, but Python step code is not
-  sandboxed.
+  sandboxed. See [Credential scan security boundary](../credential-scan-boundary.md).
 - The shared workload-request digest uses RFC 8785 canonical JSON to detect
   changed request content across a trusted handoff; it is not a signature,
   credential, or authorization decision.
