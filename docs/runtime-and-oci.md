@@ -439,7 +439,9 @@ never fingerprinted, so every queued record is dropped. A step outcome prepared 
 timeout, or shutdown is delivered instead of the cancellation failure.
 The scan is best effort, uses exact matching,
 and does not prevent deliberate transformation of a secret. EP and AO must
-still screen captured records before persistence or export. Do not put
+still screen captured records before persistence or export. The overall scan
+boundary is stated in
+[Credential scan security boundary](credential-scan-boundary.md). Do not put
 credentials, secrets, or sensitive provider responses in any logs.
 Credential access remains `context.credential(name).read()` and is separate
 from Toolbox. See [ADR 0016](../.sdlc/adrs/0016-credential-safe-toolbox-logs.md) and the
@@ -547,6 +549,9 @@ console output or independently configured loggers. Step authors must not log
 returned values. The SDK
 does not resolve production credential IDs or implement a vault. A Python step is not sandboxed by this
 accessor; the host must authorize each invocation and enforce process isolation.
+The scan's overall security boundary, including its transformed-value
+limitations, is stated in
+[Credential scan security boundary](credential-scan-boundary.md).
 
 `CredentialRecipe` and `IntegrationType` Pydantic views validate and serialize
 the existing v1alpha1 authoring documents; the canonical JSON Schemas remain
