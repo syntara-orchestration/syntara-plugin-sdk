@@ -276,6 +276,9 @@ def test_engine_assigns_and_reports_the_published_loopback_port(monkeypatch, eng
     monkeypatch.setattr(
         container_engine, "_free_port", lambda: pytest.fail("engine must assign the port")
     )
+    # The managed run resolves its key group before starting, which is not
+    # what this test exercises.
+    monkeypatch.setattr(container_engine, "_engine_server_key_group", lambda engine: "0")
     runtime = container_engine._published_runtime(
         container_engine.ContainerEngine(engine_name), "image", "a-name", _fake_material()
     )
@@ -665,6 +668,8 @@ def test_published_runtime_grants_the_container_only_a_restricted_group(
 
     def fake_run(command, **_kwargs):
         commands.append(list(command))
+        if command[1:3] == ["container", "inspect"]:
+            return _mapping_response()
         return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
 
     monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
@@ -1130,6 +1135,9 @@ def test_concurrent_runs_inspect_their_own_assigned_ports(monkeypatch) -> None:
         return _mapping_response(43000 + int(name.removeprefix("run-")))
 
     monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+    # The managed run resolves its key group before starting, which is not
+    # what this test exercises.
+    monkeypatch.setattr(container_engine, "_engine_server_key_group", lambda engine: "0")
 
     def start(index):
         return container_engine._published_runtime(
