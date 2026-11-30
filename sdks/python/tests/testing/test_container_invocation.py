@@ -620,7 +620,8 @@ def test_setup_failure_releases_resources(
     assert ("shutdown" in events) is (failure != "register")
     if "shutdown" in events:
         assert events.index("shutdown") < events.index("stop")
-    assert len(directories) == 1 and not directories[0].exists()
+    assert len(directories) == 1
+    assert not directories[0].exists()
 
 
 @_requires_unix_socket
@@ -689,7 +690,8 @@ def test_overlong_socket_path_fails_before_binding(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(invocation.tempfile, "mkdtemp", long_mkdtemp)
     with pytest.raises(invocation.HarnessUsageError, match="socket path"):
         invoke_step_in_container(ReferenceControlStep(), {"title": "test"})
-    assert len(paths) == 1 and not paths[0].exists()
+    assert len(paths) == 1
+    assert not paths[0].exists()
 
 
 @_requires_unix_socket
@@ -753,4 +755,5 @@ def test_cleanup_continues_when_a_cleanup_callback_raises(
     with pytest.raises(RuntimeError, match=f"{failure} failed"):
         invoke_step_in_container(ReferenceControlStep(), {"title": "test"})
     assert events == ["channel", "shutdown", "stop", "toolbox"]
-    assert len(paths) == 1 and not paths[0].exists()
+    assert len(paths) == 1
+    assert not paths[0].exists()
