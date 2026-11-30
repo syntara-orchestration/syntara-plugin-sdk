@@ -1273,13 +1273,15 @@ def _server_credentials(config: RuntimeServerConfig) -> grpc.ServerCredentials |
         return None
     assert config.tls_key is not None
     assert config.tls_client_ca is not None
-    check_private_key_access(config.tls_key)
     return _ssl_server_credentials(config.tls_certificate, config.tls_key, config.tls_client_ca)
 
 
 def _ssl_server_credentials(
     certificate: Path, key: Path, client_ca: Path
 ) -> grpc.ServerCredentials:
+    # The key access policy runs before the key is read, so every runtime
+    # factory built on this helper enforces the same arrangement.
+    check_private_key_access(key)
     try:
         certificate_bytes = certificate.read_bytes()
         key_bytes = key.read_bytes()

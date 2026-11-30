@@ -36,7 +36,9 @@ mapping. Host-side, the material directory is created 0700, so the 0640
 server key stays private to the invoking user even where the primary group
 is shared.
 
-The runtime server checks its TLS key at startup: it resolves symlinks,
+Both runtime server factories, the image server's asynchronous startup and
+the synchronous host-process construction helper, check the TLS key through
+one shared credential path before reading it: the check resolves symlinks,
 verifies the process can actually read the key, accepts every documented
 restricted arrangement including projected secret mounts whose access flows
 through other-read, and refuses a world-readable key when a restricted

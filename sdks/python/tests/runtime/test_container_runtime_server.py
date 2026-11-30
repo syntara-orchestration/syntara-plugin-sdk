@@ -371,12 +371,24 @@ def test_unreadable_tls_material_fails_before_construction(tmp_path: Path) -> No
     registry = _registry()
     address = f"127.0.0.1:{_free_port()}"
     missing_key = tmp_path / "missing.key"
-    with pytest.raises(RuntimeServerError, match="could not read the runtime gRPC TLS material"):
+    # The key access policy runs before the material is read, on this
+    # synchronous factory as on the image server's asynchronous one.
+    with pytest.raises(RuntimeServerError, match="is not present") as raised:
         create_container_runtime_server(
             registry,
             address=address,
             tls_certificate=material.server_certificate,
             tls_key=missing_key,
+            tls_client_ca=material.client_ca,
+        )
+    assert str(missing_key) in str(raised.value)
+    missing_certificate = tmp_path / "missing.crt"
+    with pytest.raises(RuntimeServerError, match="could not read the runtime gRPC TLS material"):
+        create_container_runtime_server(
+            registry,
+            address=address,
+            tls_certificate=missing_certificate,
+            tls_key=material.server_key,
             tls_client_ca=material.client_ca,
         )
 
@@ -390,6 +402,9 @@ def test_invalid_tls_material_is_rejected_before_construction(tmp_path: Path) ->
     garbage.write_bytes(b"not a certificate")
     mismatched_key = tmp_path / "mismatched.key"
     shutil.copyfile(material.client_key, mismatched_key)
+    # copyfile creates a default-mode file; keep it owner-only so the key
+    # access policy does not refuse it before the validity check runs.
+    mismatched_key.chmod(0o600)
     empty_ca = tmp_path / "empty-ca.crt"
     empty_ca.write_bytes(b"")
     cases = (

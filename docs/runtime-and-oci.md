@@ -377,7 +377,10 @@ the listener.
 ### Transport security policy
 
 The runtime server checks its TLS key at startup, before its listener is
-created. The key may be readable by its owner only (`0600`), by a group the
+created; the image server's asynchronous startup and
+`create_container_runtime_server` enforce the same check in one shared
+credential helper, before the key is read. The key may be readable by its
+owner only (`0600`), by a group the
 runtime user belongs to (`0640` with that group), or through a mounted
 secret whose access flows through other-read because the runtime identity
 is neither the owner nor in the group. That arrangement is verified at the
