@@ -35,6 +35,14 @@ against them:
 - Property names the installed recipe schema declares are public and can
   appear in outputs and failures. Unknown document keys are treated as
   sensitive.
+
+  ```python
+  return {"field": "token"}            # ✓ the declared name is public
+  ```
+
+  ```python
+  return {"field": document["token"]}  # ✗ the delivered value is not
+  ```
 - A match in output or failure fields fails the invocation with a generic
   error, and a match in structured Toolbox records drops the whole record
   before delivery. If a scan cannot complete within its bounds, the
