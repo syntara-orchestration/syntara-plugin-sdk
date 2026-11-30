@@ -1528,7 +1528,9 @@ def test_private_key_access_accepts_projected_secret_layouts(
 
     Projected volumes deliver root-owned, world-readable files; an
     unprivileged test cannot create one, so the process identity is faked to
-    a uid and gid that match neither the owner nor the group.
+    a uid and gid that match neither the owner nor the group, and the mount
+    boundary is faked to the directory holding the key, which is where a
+    projected volume's mount path delivers it.
     """
 
     key = tmp_path / "projected.key"
@@ -1537,8 +1539,31 @@ def test_private_key_access_accepts_projected_secret_layouts(
     monkeypatch.setattr(os, "geteuid", lambda: 65534)
     monkeypatch.setattr(os, "getegid", lambda: 65534)
     monkeypatch.setattr(os, "getgroups", lambda: [65534])
+    monkeypatch.setattr(os.path, "ismount", lambda target: Path(target) == key.parent)
 
     check_private_key_access(key)
+
+
+def test_private_key_access_rejects_world_readable_keys_outside_secret_mounts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Other-read alone is not evidence of a delivered secret.
+
+    A world-readable key in an ordinary directory grants every local
+    identity the same access; only the mount boundary (the key or its
+    directory being the mount point) carries the orchestrator's
+    restriction, so a key without it is refused with the remediation.
+    """
+
+    key = tmp_path / "shared.key"
+    key.write_text("key", encoding="utf-8")
+    key.chmod(0o644)
+    monkeypatch.setattr(os, "geteuid", lambda: 65534)
+    monkeypatch.setattr(os, "getegid", lambda: 65534)
+    monkeypatch.setattr(os, "getgroups", lambda: [65534])
+
+    with pytest.raises(RuntimeServerError, match="world-readable"):
+        check_private_key_access(key)
 
 
 def test_private_key_access_reports_an_unresolvable_key_path(

@@ -1181,12 +1181,16 @@ def check_private_key_access(path: Path) -> None:
     an owner-only key, a group-readable key for a group this process belongs
     to, and a secret-mount or projected layout whose access flows through
     other-read because the runtime identity is neither the owner nor in the
-    group. A world-readable key is refused only when a restricted
-    arrangement already works for this process, because the broader mode
-    grants read access to every local identity for no benefit. Symlinks are
-    resolved, so a mounted secret that links to its real file is inspected
-    at the target. Diagnostics name paths, modes, and owners, never key
-    contents. Raises :class:`RuntimeServerError` on every refusal.
+    group. That last arrangement is verified at the mount boundary: the key
+    itself or its containing directory must be the mount point, which is how
+    secret binds and projected volume mount paths deliver, so an ordinary
+    world-readable file is not mistaken for a delivered secret. A
+    world-readable key is refused when a restricted arrangement already
+    works for this process and when no secret mount delivers it, because the
+    broader mode grants read access to every local identity for no benefit.
+    Symlinks are resolved, so a mounted secret that links to its real file
+    is inspected at the target. Diagnostics name paths, modes, and owners,
+    never key contents. Raises :class:`RuntimeServerError` on every refusal.
     """
 
     try:
@@ -1234,6 +1238,34 @@ def check_private_key_access(path: Path) -> None:
             "  restrict the key to its owner (chmod 0600) or to the runtime "
             "group (chmod 0640 with that group)"
         )
+    if not _delivered_through_secret_mount(path, resolved):
+        raise RuntimeServerError(
+            "the TLS private key is world-readable outside a secret mount\n"
+            f"  key path: {_diagnostic_path_text(path)}\n"
+            f"  resolved: {_diagnostic_path_text(resolved)}\n"
+            f"  mode: {mode:04o}, owner {status.st_uid}, group {status.st_gid}\n"
+            "  restrict the key to its owner (chmod 0600) or to the runtime "
+            "group (chmod 0640 with that group), or deliver it through a "
+            "secret mount so the key or its directory is the mount point"
+        )
+
+
+def _delivered_through_secret_mount(path: Path, resolved: Path) -> bool:
+    """Whether a mount is the arrangement delivering the key.
+
+    Orchestrators deliver secrets as mounts: the bind-mounted key file of a
+    secret bind, or the mounted directory of a projected volume. The mount
+    boundary is the restriction that makes other-read safe there, while a
+    world-readable key lying in an ordinary directory offers every local
+    identity the same access. Both the configured path and the
+    symlink-resolved target are considered, because projected volumes reach
+    the file through refresh links while a deployment may link into a mount.
+    """
+
+    return any(
+        os.path.ismount(candidate) or os.path.ismount(candidate.parent)
+        for candidate in (path, resolved)
+    )
 
 
 def _server_credentials(config: RuntimeServerConfig) -> grpc.ServerCredentials | None:
