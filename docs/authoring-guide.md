@@ -149,7 +149,7 @@ and then to [Package](#package-the-plugin).
 
 Decide whether a capability is one step type or several step types now, because the
 decision shapes your contracts. For guidance, see
-[One opaque step type or several workflow steps](#one-opaque-step-type-or-several-workflow-steps).
+[One opaque step type or several workflow step types](#one-opaque-step-type-or-several-workflow-step-types).
 
 ## Declare the contract
 
