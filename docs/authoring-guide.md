@@ -823,7 +823,10 @@ troubleshooting, see [Run a step type locally](running-locally.md).
 ### Generate a test suite
 
 The `test-init` command generates one test module per custom-runner target.
-To generate and complete a suite, follow these steps:
+Selecting targets imports your modules in-process, so import-time code may
+run before any file is generated; run the command only in trusted workspaces
+(see [the testing reference](testing.md#generated-tests)). To generate and
+complete a suite, follow these steps:
 
 1. Copy the example workspace, so that the example in the repository stays
    unchanged:

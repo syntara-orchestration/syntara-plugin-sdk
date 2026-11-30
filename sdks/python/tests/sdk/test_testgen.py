@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from syntara_plugin.sdk.testgen import (
     _TEMPLATE,
     ScaffoldError,
     _render_cases,
+    _skip_guard,
     generate_step_tests,
 )
 
@@ -52,12 +54,22 @@ OUTPUT_SCHEMA = {
 }
 
 
-def _write_workspace(root: Path, *, input_schema: dict | None = None) -> Path:
-    """Write one compilable workspace whose Action has a real importable step."""
+def _write_workspace(
+    root: Path,
+    *,
+    input_schema: dict | None = None,
+    package: str = "gen_pkg",
+) -> Path:
+    """Write one compilable workspace whose Action has a real importable step.
+
+    ``package`` selects the importable package name, so a test that observes
+    import-time side effects can use a name no earlier test cached in
+    ``sys.modules``.
+    """
 
     (root / "steps/create").mkdir(parents=True, exist_ok=True)
     (root / "docs").mkdir(exist_ok=True)
-    (root / "gen_pkg").mkdir(exist_ok=True)
+    (root / package).mkdir(exist_ok=True)
     (root / "plugin.yaml").write_text(
         """apiVersion: syntara.io/v1alpha1
 kind: Plugin
@@ -89,7 +101,7 @@ metadata:
 spec:
   runtime:
     kind: custom-runner
-    entryPoint: gen_pkg.steps:CreateStep
+    entryPoint: {package}.steps:CreateStep
   input:
     kind: inline
     value: {effective_input_schema}
@@ -105,8 +117,8 @@ spec:
         encoding="utf-8",
     )
     (root / "docs/README.md").write_text("# Gen\n", encoding="utf-8")
-    (root / "gen_pkg/__init__.py").write_text("", encoding="utf-8")
-    (root / "gen_pkg/steps.py").write_text(STEP_SOURCE, encoding="utf-8")
+    (root / f"{package}/__init__.py").write_text("", encoding="utf-8")
+    (root / f"{package}/steps.py").write_text(STEP_SOURCE, encoding="utf-8")
     return root
 
 
@@ -358,7 +370,6 @@ def test_generated_entry_point_round_trips_opaque_characters() -> None:
     """The widened schema admits quotes and backslashes; the rendered template
     must compile and carry the exact entry-point value (a bare interpolated
     string literal would mangle it or break collection)."""
-    import ast
 
     for entry_point in ['say"hi"', "bin\\nhandlers.js#run", "back\\slash"]:
         source = _TEMPLATE.format(
@@ -380,6 +391,234 @@ def test_generated_entry_point_round_trips_opaque_characters() -> None:
             if isinstance(node, ast.Assign) and node.targets[0].id == "ENTRY_POINT"
         ]
         assert ast.literal_eval(assign.value) == entry_point
+
+
+def test_adversarial_manifest_filenames_render_as_comment_text(tmp_path: Path) -> None:
+    """The manifest filename is a filesystem name no contract validates.
+
+    Adversarial names must stay comment text: they can never terminate the
+    docstring, add a statement, or change the module structure a benign name
+    generates.
+    """
+
+    baseline_workspace = _write_workspace(tmp_path / "benign")
+    generate_step_tests(baseline_workspace / "plugin.yaml")
+    baseline = (baseline_workspace / "tests/test_create.py").read_text(encoding="utf-8")
+    baseline_structure = [type(node).__name__ for node in ast.parse(baseline).body]
+
+    adversarial_names = [
+        'plugin"""+__import__("os").system("touch pwned")+""".yaml',
+        "plug\nimport os.yaml",
+        "plug\rimport os.yaml",
+        "plug\u2028import os.yaml",
+        "plug\u2029nosep.yaml",
+        "back\\slash\"quote'.yaml",
+        "tab\tvert\x0bform.yaml",
+    ]
+    for index, name in enumerate(adversarial_names):
+        workspace = _write_workspace(tmp_path / f"adv{index}")
+        (workspace / "plugin.yaml").rename(workspace / name)
+        written = generate_step_tests(workspace / name)
+        module_path = next(path for path in written if path.name == "test_create.py")
+        raw = module_path.read_bytes()
+        # No control bytes survive except the newline: every line-breaking or
+        # control code point the filename carried was escaped.
+        assert all(byte >= 0x20 or byte == 0x0A for byte in raw), name
+        source = raw.decode("utf-8")
+        assert "\u2028" not in source, name
+        assert "\u2029" not in source, name
+        compile(source, str(module_path), "exec")
+        structure = [type(node).__name__ for node in ast.parse(source).body]
+        assert structure == baseline_structure, name
+        regenerate = [line for line in source.splitlines() if "Regenerate with" in line]
+        assert len(regenerate) == 1, name
+        assert regenerate[0].startswith("#"), name
+        for line in source.splitlines():
+            if "import os" in line or "pwned" in line or "nosep" in line:
+                assert line.lstrip().startswith("#"), (name, line)
+
+
+def test_schema_diagnostics_render_as_one_safe_comment_line_each() -> None:
+    """Every line of a schema diagnostic is safe comment data.
+
+    Diagnostics can embed author-controlled schema text (property names,
+    patterns, enum members); embedded CR/LF, Unicode separators, quotes,
+    backslashes, and multiline values must stay inside the comment prefix
+    and never add a statement.
+    """
+
+    diagnostics = [
+        "['field']: 'a\nimport os' is not one of ['a', 'b']",
+        "['field']: 'x' does not match '^\rimport os$'",
+        "['x\u2028import os']: 'ab' is too short",
+        "['x\u2029paragraph']: 'value' is a required property",
+        "['mixed']: 'line1\r\nline2\nline3' was expected",
+        "['quotes']: '\"\"\" plus a quote is inert here' is too short",
+        "['backslash']: 'C:\\path' does not match '^\\\\d+$'",
+    ]
+    guard = _skip_guard(diagnostics)
+    assert "# TODO: replace the scaffolded VALID_CASES" in guard
+    diagnostic_lines = [line for line in guard.splitlines() if line.startswith("#   ")]
+    assert len(diagnostic_lines) == len(diagnostics)
+    # Every physical line before the final decorator is a comment: a leaked
+    # newline anywhere in a diagnostic would surface as a non-comment line.
+    assert all(line.startswith("#") for line in guard.splitlines()[:-1])
+    for line in guard.splitlines():
+        if any(fragment in line for fragment in ("import os", "line2", "paragraph")):
+            assert line.startswith("#"), repr(line)
+    body = guard.rsplit("@pytest.mark.skip", 1)[0]
+    for forbidden in ("\r", "\t", "\x0b", "\u2028", "\u2029"):
+        assert forbidden not in body
+    source = _TEMPLATE.format(
+        identity="example.plugin.echo",
+        kind="Action",
+        manifest="plugin.yaml",
+        entry_point="pkg.steps:Step",
+        workspace_relative="..",
+        valid_cases=_render_cases([{"message": "hi"}]),
+        invalid_cases=_render_cases([{"message": ""}]),
+        valid_guard=guard,
+        invalid_guard="",
+    )
+    compile(source, "test_guard.py", "exec")
+
+
+def test_multiline_schema_text_stays_safe_comment_data(tmp_path: Path) -> None:
+    """Schema text with real newlines flows through generation safely.
+
+    Double-quoted YAML carries real newlines into property names, so the
+    scaffolded cases and the reported diagnostics both carry author text
+    with line breaks; the generated module must still compile with that
+    text as data.
+    """
+
+    workspace = _write_workspace(tmp_path / "gen")
+    (workspace / "steps/create/manifest.yaml").write_text(
+        """apiVersion: syntara.io/v1alpha1
+kind: Action
+metadata:
+  name: create
+  displayName: Create
+  description: Creates.
+spec:
+  runtime:
+    kind: custom-runner
+    entryPoint: gen_pkg.steps:CreateStep
+  input:
+    kind: inline
+    value:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      properties:
+        "code":
+          type: string
+          pattern: "^[0-9]+$"
+        "x\\nimport os":
+          type: string
+          minLength: 5
+      required:
+        - "code"
+        - "x\\nimport os"
+  output:
+    kind: inline
+    value:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+      properties:
+        slug:
+          type: string
+      required:
+        - slug
+  error:
+    kind: inline
+    value:
+      $schema: https://json-schema.org/draft/2020-12/schema
+      type: object
+""",
+        encoding="utf-8",
+    )
+    written = generate_step_tests(workspace / "plugin.yaml")
+    module_path = next(path for path in written if path.name == "test_create.py")
+    raw = module_path.read_bytes()
+    assert all(byte >= 0x20 or byte == 0x0A for byte in raw)
+    source = raw.decode("utf-8")
+    compile(source, str(module_path), "exec")
+    # The multiline property name is carried as data: an escaped literal in
+    # the scaffolded case lines, never a raw line break or a statement.
+    assert "'x\\nimport os'" in source
+    for line in source.splitlines():
+        if "import os" in line:
+            assert line.lstrip().startswith(("#", "{")), line
+
+
+def test_sentinel_statements_in_source_text_never_execute(tmp_path: Path) -> None:
+    """A statement embedded only in source text fields stays inert text.
+
+    Compiling and executing the generated module must not run a sentinel
+    embedded in the manifest filename or the schema's text fields.
+    """
+
+    sentinel = 'raise RuntimeError("sentinel executed")'
+    workspace = _write_workspace(
+        tmp_path / "gen",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "pattern": f"^x$\\n{sentinel}"},
+            },
+            "required": ["title"],
+        },
+    )
+    renamed = workspace / f'plugin"""; {sentinel}; """.yaml'
+    (workspace / "plugin.yaml").rename(renamed)
+    written = generate_step_tests(renamed)
+    module_path = next(path for path in written if path.name == "test_create.py")
+    source = module_path.read_text(encoding="utf-8")
+    assert sentinel in source
+    code = compile(source, str(module_path), "exec")
+    namespace: dict[str, object] = {"__name__": "generated", "__file__": str(module_path)}
+    exec(code, namespace)  # the sentinel must not run
+    assert "test_invalid_input_blocks_the_hook" in namespace
+
+
+def test_selection_imports_author_modules_at_import_time(tmp_path: Path) -> None:
+    """Selection imports author modules, so import-time code runs by design.
+
+    This is the behavior the help text and testing guide state: generating
+    tests may execute author import-time code before any file is written.
+    The unique package name keeps the import observable despite any module
+    an earlier test cached.
+    """
+
+    workspace = _write_workspace(tmp_path / "gen", package="marker_pkg")
+    marker = workspace / "imported.txt"
+    (workspace / "marker_pkg/steps.py").write_text(
+        STEP_SOURCE.replace(
+            "from pydantic import BaseModel",
+            "from pathlib import Path\n\n"
+            "from pydantic import BaseModel\n\n"
+            'Path(__file__).resolve().parent.parent.joinpath("imported.txt").write_text(\n'
+            '    "imported", encoding="utf-8"\n)\n',
+        ),
+        encoding="utf-8",
+    )
+    generate_step_tests(workspace / "plugin.yaml")
+    assert marker.read_text(encoding="utf-8") == "imported"
+
+
+def test_cli_test_init_help_states_import_time_execution(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The command's help states the import-time execution and trust model."""
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["test-init", "--help"])
+    assert exit_info.value.code == 0
+    captured = capsys.readouterr()
+    # Whitespace-normalized so argparse's line wrapping cannot split a phrase.
+    help_text = " ".join(captured.out.split())
+    assert "import-time code may run" in help_text
+    assert "only in trusted workspaces" in help_text
 
 
 def test_cli_test_init_reports_targets_that_do_not_load_as_python(
