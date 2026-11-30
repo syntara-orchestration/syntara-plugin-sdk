@@ -201,9 +201,10 @@ managed container dies before becoming healthy, its last log lines are
 printed to explain why; those lines come from the image itself and are
 secret-scrubbed — each full line, before any length limit is applied — so
 a credential the workload printed as it died cannot leak, though anything
-else the image printed is carried through. The runtime scan's overall
-security boundary, including its transformed-value limitations, is stated in
-the [credential scan security boundary](credential-scan-boundary.md).
+else the image printed is carried through. This scrubbing is display-only.
+The separate runtime credential scan, and what neither one catches when a
+value is transformed, is described in the
+[credential scan security boundary](credential-scan-boundary.md).
 
 ## Supplying credentials
 

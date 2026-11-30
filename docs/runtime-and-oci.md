@@ -549,9 +549,8 @@ console output or independently configured loggers. Step authors must not log
 returned values. The SDK
 does not resolve production credential IDs or implement a vault. A Python step is not sandboxed by this
 accessor; the host must authorize each invocation and enforce process isolation.
-The scan's overall security boundary, including its transformed-value
-limitations, is stated in
-[Credential scan security boundary](credential-scan-boundary.md).
+What the scan does not catch, including transformed values, is stated in the
+[credential scan security boundary](credential-scan-boundary.md).
 
 `CredentialRecipe` and `IntegrationType` Pydantic views validate and serialize
 the existing v1alpha1 authoring documents; the canonical JSON Schemas remain

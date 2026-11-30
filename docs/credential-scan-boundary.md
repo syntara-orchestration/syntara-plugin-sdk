@@ -13,21 +13,34 @@ the security boundary those rules establish.
 
 The credential scan reduces accidental disclosure of delivered credential
 values. It compares step outputs, failure fields, and structured log records
-against fingerprints of the values delivered during the same invocation, and
-fails closed when it cannot complete. It is not containment of malicious
-plugin code: plugin code runs in-process with access to every delivered value,
-can transform, re-encode, split, or hash a value before returning it, and the
-scan will not detect the result. A clean scan does not establish that an
-output is free of sensitive information. The controls that contain malicious
-plugin code (workload image approval, least-privilege credential delivery,
-network controls, and output access policy) are owned by the platform, not by
-the SDK.
+against fingerprints of the credential values the step has read during the
+same invocation, and fails closed when it cannot complete. It is not
+containment of malicious plugin code: plugin code runs in-process with access
+to every delivered value, can transform, re-encode, split, or hash a value
+before returning it, and the scan will not detect the result. A clean scan does
+not establish that an output is free of sensitive information. The controls
+that contain malicious plugin code (workload image approval, least-privilege
+credential delivery, network controls, and output access policy) are owned by
+the platform that runs the step, meaning the Execution Plane, Automation
+Orchestrator, and their deployment, not by the SDK.
+
+## In-process execution
+
+Plugin code runs in-process with access to every credential delivered to its
+invocation. The scan observes only what crosses the invocation boundary on
+the way back; it does not constrain what the code does meanwhile. A Python
+step is not sandboxed by the credential accessor or by the scan; the host (the
+platform component that invokes the step) must authorize each invocation and
+enforce process isolation.
 
 ## What the scan detects
 
-The scan compares values, not names. After a credential document is read, the
-runtime retains fingerprints of its secret content and checks subsequent
-wrapper data against them:
+The scan matches content, not output field names: an output field called
+`password` is not rejected for its name, only for containing a delivered
+value. After a step reads a credential document, the runtime keeps
+fingerprints of every string, number, and boolean in it, whether or not the
+recipe lists the field in `secretFields`, and checks the step's outputs,
+failure fields, and logs against them:
 
 - **Strings** are matched as exact, case-sensitive substrings over Unicode
   code points. An output string containing a delivered value in full is
@@ -35,31 +48,40 @@ wrapper data against them:
   folding, or encoding detection.
 - **Numbers and booleans** are matched by canonical JSON value, so `8080` and
   `8080.0` are the same value, and their string forms (`"8080"`, `"true"`,
-  `"True"`) are matched as substrings of output text. A short numeric secret
-  can therefore be over-matched in unrelated output text; that is the safe
-  direction.
+  `"True"`) are matched as substrings of output text. Because every value is
+  fingerprinted, a short number or a boolean anywhere in a credential document
+  (for example `port: 443` or `verify_tls: true`) causes any output text
+  containing `443`, `true`, or `True` to be rejected. This errs on the safe
+  side, but it shows up as an invocation failure, so keep such values out of
+  credential documents where you can.
 - **Other leaf values** (`null`, bytes, and anything that is not a string,
   number, or boolean) are not tracked and cannot be detected.
 - **Output structure** is traversed: mapping keys and values, and array and
   tuple items, are all checked. A secret used as an output mapping key is
   caught like any other value.
-- **Recipe-declared names are public.** Explicit property names in the
-  installed recipe schema are not fingerprinted at their declared locations;
-  unknown document keys are treated as sensitive. The schema rules
-  (`$ref`, `allOf`, `anyOf`/`oneOf` intersection, `patternProperties`) are
-  listed in
+- **Credential document keys** are fingerprinted too, unless the installed
+  recipe schema declares them as explicit property names. A declared key such
+  as `token` can appear in output safely; an undeclared key is treated as
+  sensitive. The schema rules (`$ref`, `allOf`, `anyOf`/`oneOf` intersection,
+  `patternProperties`) are listed in
   [Credential access](runtime-and-oci.md#credential-access).
 
-On the success path the result and status message are scanned. On failure the
-nonzero status code and error result are scanned too; the fixed success status
-code `0` is not. A leaking output or status message fails the invocation with
-"The step returned an invalid response.". A leaking failure message is
-replaced with "The step did not complete.", a leaking detail is dropped, and a
-leaking terminal-failure field degrades to a safe execution error. Structured Toolbox
-records are screened separately before delivery, as described in
-[ADR 0016](../.sdlc/adrs/0016-credential-safe-toolbox-logs.md): records whose
-severity, message, event name, or attribute keys or values match are dropped
-whole, not sanitized.
+Each place the scan checks has its own consequence when it finds a delivered
+value. Records step code writes through Toolbox (the invocation-scoped
+`context.toolbox` logging helper) are screened separately before delivery, as
+described in
+[ADR 0016](../.sdlc/adrs/0016-credential-safe-toolbox-logs.md).
+
+| What the step produces | What is scanned | On a match |
+| --- | --- | --- |
+| Any returned output, success or failure | Result and status message | The invocation fails with `The step returned an invalid response.` |
+| Failure output with a nonzero status code (for example from `StepFailure`) | Also the status code and error result | The invocation fails with `The step returned an invalid response.` |
+| Raised `StepExecutionError` | Message and detail | The message is replaced with `The step did not complete.`; the detail is dropped |
+| Unexpected exception | The traceback carried as failure detail | The detail is dropped; the message is always `The step did not complete.` |
+| Terminal failure on the container path (`ContainerInvocationError`) | Message, provider code, and detail | A leak in the message or provider code fails the invocation with `The step returned an invalid response.`; a leaking detail is dropped |
+| Structured Toolbox log records | Severity, message, event name, and attribute keys and values | The whole record is dropped, never sanitized |
+
+The fixed success status code `0` is not scanned.
 
 ## What the scan does not prevent
 
@@ -74,13 +96,17 @@ exact and value-based:
 
 The SDK implements no common-encoding heuristics, and such heuristics would
 not be a complete solution: an adversarial step can always pick a
-transformation the heuristic does not cover. Preventing exfiltration by code
-the platform has not approved is the job of the platform controls below, not
-of output matching.
+transformation the heuristic does not cover. Preventing deliberate
+exfiltration is the job of the platform controls below, not of output
+matching.
 
 The scan also does not see what plugin code does with delivered values before
 the invocation returns: values sent to a network peer, written to a file the
 image controls, or retained in process memory are outside its reach.
+
+The [runnable demonstration](#a-runnable-demonstration) at the end of this
+page shows case changes, encodings, splitting, and hashing all passing the
+scan.
 
 ## Bounded traversal and fail-closed limits
 
@@ -93,25 +119,96 @@ Every scan is bounded, and uncertainty fails closed:
 | Tracked fingerprints | 256 distinct values |
 | Recipe schema traversal | 10,000-unit work budget |
 | Output scan | 10,000 nodes and 4,000,000 scan-work units |
-| Structured log scan | one invocation-wide budget of the same size |
+| Structured log scan | 10,000 nodes and 4,000,000 scan-work units, shared across all records in the invocation |
 
-If a credential document overflows the fingerprint or node limits, the
-fingerprint set is incomplete and every later scan in that invocation
-reports the limit. When a limit is reported, the surface decides the
-consequence: an output scan that cannot verify fails the invocation with
-`CREDENTIAL_SCAN_LIMIT` ("Credential safety scan exceeded its configured
-limits; reduce credential document size or step output complexity.")
-instead of delivering output the SDK could not verify, and a log scan drops
-the affected records instead of delivering them. Log screening stays best
-effort and never replaces the prepared result. A limit report is distinct
-from a detected leak: it means "could not verify", not "found something".
+A limit can be reached in two ways:
+
+- A credential document overflows the fingerprint or node limits. The
+  fingerprint set is then incomplete, so every later scan in that invocation
+  reports the limit, whatever the step returns.
+- An output or the invocation's log records are too large to scan within
+  their own budget.
+
+What happens next depends on what was being scanned:
+
+- **Output and failure scans** fail the invocation with
+  `CREDENTIAL_SCAN_LIMIT`
+  (`Credential safety scan exceeded its configured limits; reduce credential document size or step output complexity.`)
+  instead of delivering output the SDK could not verify.
+- **Log screening** drops the affected records instead of delivering them,
+  and counts them as dropped. Log screening is best effort; it never changes
+  the step's result.
+
+A limit report is distinct from a detected leak: it means "could not verify",
+not "found a leak".
+
+## Where the scan runs, and how it differs from local display scrubbing
+
+Result scanning, failure sanitization, and structured-log screening run
+inside the SDK runtime on both the direct and the container invocation path;
+their operational rules are in
+[Credential access](runtime-and-oci.md#credential-access) and
+[ADR 0016](../.sdlc/adrs/0016-credential-safe-toolbox-logs.md).
+
+Local display scrubbing is separate: when `syntara-plugin run` prints input
+echoes, failures, output, and captured container logs, it scrubs the values
+you supplied (including credentials supplied with `--credential`)
+case-insensitively and also masks fields whose names look credential-like.
+That scrubbing is display-only, applies only to what this CLI prints, and has
+its own documented misses (a secret hard-coded in step source or transformed
+before it is echoed can still appear). See
+[Handling secrets](running-locally.md#handling-secrets). It is a local
+convenience, not an additional security boundary: the process running the
+step already holds the values.
+
+In practice, a value you see masked in `syntara-plugin run` output can still
+pass the credential scan and reach production. If the demonstration's token
+were supplied with `--credential`, the CLI's case-insensitive scrub would mask
+the uppercased value the `upper` mode returns, yet the credential scan accepts
+it. Masking changes what the CLI prints; it never rejects an invocation.
+
+## Platform-owned controls
+
+Containment of malicious plugin code is the responsibility of the platform
+(the Execution Plane, Automation Orchestrator, and their deployment), composed
+of separate controls the SDK does not provide:
+
+- **Workload image approval.** Which images may run at all: digest-pinned
+  workload images, registry allow-lists, and signature or attestation policy.
+  The SDK publishes and verifies artifacts; admitting them is the platform's
+  decision.
+- **Least-privilege credential delivery.** The SDK lets a step read only the
+  credentials its integration declares, and only until the invocation ends.
+  Deciding which real credentials back those declarations for a given run,
+  and keeping them to the minimum that run needs, is the job of the host's
+  credential authority.
+- **Network controls.** Plugin code runs with the network access of its
+  process or container. Restricting which hosts the workload can reach is the
+  deployment's responsibility; this is the control that addresses values sent
+  to a network peer, which the scan cannot see.
+- **Output access policy.** Who may read invocation results, and what the
+  platform does with captured records before persisting or exporting them.
+  The Execution Plane and Automation Orchestrator must screen captured
+  records themselves; SDK-side filtering does not replace those controls.
+
+## What authors must do
+
+The scan is a safety net, not a license. Keep returned credentials out of
+outputs, failure messages and details, exception text, and log messages on
+both invocation paths, and prefer returning opaque references to external
+resources over any value derived from a credential. The authoring rules are in
+the [authoring guide](authoring-guide.md), and the testing harness's
+`assert_no_secrets` checks the same exact-value boundary in tests; see
+[Testing credentials](testing.md#testing-credentials).
 
 ## A runnable demonstration
 
 The following script demonstrates both sides of the boundary with synthetic
 values only. Its three code blocks form one file: save them in order as
-`scan_boundary.py` in an SDK checkout and run it with
-`uv run --no-sync python scan_boundary.py`.
+`scan_boundary.py` at the root of an SDK checkout, run
+`uv sync --all-groups --active --inexact` once (see
+[Installation](installation.md)), then run
+`uv run --no-sync python scan_boundary.py` from there.
 
 The step reads a delivered credential and echoes the token in a chosen
 representation:
@@ -180,8 +277,10 @@ class EchoTokenStep(ActionStep[EchoInput, EchoOutput]):
                           value=hashlib.sha256(token.encode()).hexdigest())
 ```
 
-A local workspace authorizes the integration and the two recipes. The second
-recipe exists to exceed the 256-fingerprint limit on purpose:
+The plugin manifests declare the action, its integration, and the two
+credential recipes it may read; everything except the two `CredentialRecipe`
+documents is minimum boilerplate. The second recipe exists to exceed the
+256-fingerprint limit on purpose:
 
 ```python
 PLUGIN_YAML = """\
@@ -370,69 +469,11 @@ Reading the output:
 
 - `verbatim` and `embedded` are rejected: the full token, alone or inside a
   longer string, matches exactly.
-- `upper`, `base64`, `hex`, `split`, and `sha256` are accepted: every
-  transformation of the value evades the scan. The split halves are fragments
-  of the token, and fragments are not tracked.
-- `count` is rejected with `CREDENTIAL_SCAN_LIMIT`: the 300 distinct values in
+- `upper`, `base64`, `hex`, `split`, and `sha256` are accepted: each of these
+  transformations evades the scan. The split halves are fragments of the
+  token, and fragments are not tracked.
+- `count` is rejected with the `CREDENTIAL_SCAN_LIMIT` failure (its message is
+  printed above): the 300 distinct values in
   the bulk document overflow the 256-fingerprint bound, the fingerprint set is
   incomplete, and the invocation fails closed even though its own output
   contains no secret.
-
-## Where the scan runs
-
-Result scanning, failure sanitization, and structured-log screening run
-inside the SDK runtime on both the direct and the container invocation path;
-their operational rules are in
-[Credential access](runtime-and-oci.md#credential-access) and
-[ADR 0016](../.sdlc/adrs/0016-credential-safe-toolbox-logs.md).
-
-Local display scrubbing is separate and stronger in one narrow sense: when
-`syntara-plugin run` prints input echoes, failures, output, and captured
-container logs, it scrubs the values you supplied case-insensitively and also
-masks fields whose names look credential-like. That scrubbing is display-only,
-applies only to what this CLI prints, and has its own documented misses (a
-secret hard-coded in step source or transformed before it is echoed can still
-appear). See [Handling secrets](running-locally.md#handling-secrets). It is a
-local convenience, not an additional security boundary: the process running
-the step already holds the values.
-
-## In-process execution
-
-Plugin code runs in-process with access to every credential delivered to its
-invocation. The scan observes only what crosses the invocation boundary on
-the way back; it does not constrain what the code does meanwhile. A Python
-step is not sandboxed by the credential accessor or by the scan; the host must
-authorize each invocation and enforce process isolation. The scan reduces
-accidental disclosure, and a passing scan is not a statement that an output is
-free of sensitive information.
-
-## Platform-owned controls
-
-Containment of malicious plugin code is a platform responsibility, composed
-of separate controls the SDK does not provide:
-
-- **Workload image approval.** Which images may run at all: digest-pinned
-  workload images, registry allow-lists, and signature or attestation policy.
-  The SDK publishes and verifies artifacts; admitting them is the platform's
-  decision.
-- **Least-privilege credential delivery.** The SDK delivers only bindings a
-  step's integration declares and revokes them when the invocation ends, but
-  which credentials an integration receives for an attempt is resolved by the
-  host's credential authority.
-- **Network controls.** Plugin code runs with the network access of its
-  process or container. Egress and peer policy around the workload are the
-  deployment's.
-- **Output access policy.** Who may read invocation results, and what the
-  platform does with captured records before persisting or exporting them.
-  The Execution Plane and Automation Orchestrator must screen captured
-  records themselves; SDK-side filtering does not replace those controls.
-
-## What authors must do
-
-The scan is a safety net, not a license. Keep returned credentials out of
-outputs, wrapper fields, exception text, and log messages on both invocation
-paths, and prefer returning opaque references to external resources over any
-value derived from a credential. The authoring rules are in the
-[authoring guide](authoring-guide.md), and the testing harness's
-`assert_no_secrets` checks the same exact-value boundary in tests; see
-[Testing credentials](testing.md#testing-credentials).

@@ -415,8 +415,8 @@ such a schema too, so a hand-authored manifest cannot reintroduce the bug.
 > [Supplying credentials](running-locally.md#supplying-credentials). A step
 > type reads a delivered credential through the invocation-scoped
 > `context.credential(name).read()` accessor; see
-> [credential access](runtime-and-oci.md#credential-access). Either way, do not
-> copy the example's `api_token` input for real credentials. What the SDK's
+> [credential access](runtime-and-oci.md#credential-access). Do not copy the
+> example's `api_token` input for real credentials. What the SDK's
 > credential scan does and does not prevent is stated in the
 > [credential scan security boundary](credential-scan-boundary.md).
 
