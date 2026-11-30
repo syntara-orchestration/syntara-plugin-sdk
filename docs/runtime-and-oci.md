@@ -380,17 +380,16 @@ The runtime server checks its TLS key at startup, before its listener is
 created; the image server's asynchronous startup and
 `create_container_runtime_server` enforce the same check in one shared
 credential helper, before the key is read. The key may be readable by its
-owner only (`0600`), by a group the
-runtime user belongs to (`0640` with that group), or through a mounted
-secret whose access flows through other-read because the runtime identity
-is neither the owner nor in the group. That arrangement is verified at the
-mount boundary: the key file itself or its containing directory must be the
-mount point, as docker secret binds and projected volume mount paths
-deliver. A key that is world-readable while a restricted arrangement
-already works is refused, and so is a world-readable key that no secret
-mount delivers: the startup diagnostic names the key path, its mode, and
-its owner, never key contents. Symlinks are resolved before inspection, so
-a secret mount that links to its real file is checked at the target.
+owner only (`0600`), by a group the runtime user belongs to (`0640` with
+that group), or through other-read when a verified restriction contains
+the exposure: the key file itself is the mount point, as a secret bind
+delivers it, or an ancestor directory withholds traverse from other
+identities, so no other local identity can reach the file to read it. A
+key that is world-readable while a restricted arrangement already works is
+refused, and so is a world-readable key with no verified restriction: the
+startup diagnostic names the key path, its mode, and its owner, never key
+contents. Symlinks are resolved before inspection, so a secret mount that
+links to its real file is checked at the target.
 
 The supported transport floor is TLS 1.2. The pinned grpcio release bundles
 a BoringSSL that negotiates TLS 1.2 and 1.3 only; its Python API exposes no

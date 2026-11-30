@@ -1576,46 +1576,74 @@ def test_private_key_access_rejects_needlessly_world_readable_keys(
         check_private_key_access(key)
 
 
-def test_private_key_access_accepts_projected_secret_layouts(
+def test_private_key_access_accepts_secret_bind_mounts(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """A secret mount the runtime reads only through other-read stays usable.
+    """A bind-mounted key file is delivered in place of the tree beneath it.
 
-    Projected volumes deliver root-owned, world-readable files; an
-    unprivileged test cannot create one, so the process identity is faked to
-    a uid and gid that match neither the owner nor the group, and the mount
-    boundary is faked to the directory holding the key, which is where a
-    projected volume's mount path delivers it.
+    An unprivileged test cannot create one, so the process identity is
+    faked to a uid and gid that match neither the owner nor the group, and
+    the key file itself is faked as the mount point a secret bind creates.
     """
 
-    key = tmp_path / "projected.key"
+    key = tmp_path / "bound.key"
     key.write_text("key", encoding="utf-8")
     key.chmod(0o644)
     monkeypatch.setattr(os, "geteuid", lambda: 65534)
     monkeypatch.setattr(os, "getegid", lambda: 65534)
     monkeypatch.setattr(os, "getgroups", lambda: [65534])
-    monkeypatch.setattr(os.path, "ismount", lambda target: Path(target) == key.parent)
+    monkeypatch.setattr(os.path, "ismount", lambda target: Path(target) == key)
 
     check_private_key_access(key)
 
 
-def test_private_key_access_rejects_world_readable_keys_outside_secret_mounts(
+def test_private_key_access_accepts_traversal_restricted_delivery(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Other-read alone is not evidence of a delivered secret.
+    """A directory others cannot traverse contains the key's other-read.
 
-    A world-readable key in an ordinary directory grants every local
-    identity the same access; only the mount boundary (the key or its
-    directory being the mount point) carries the orchestrator's
-    restriction, so a key without it is refused with the remediation.
+    The delivered directory withholds traverse from identities outside
+    this process's owner and group, so the world-readable key mode exposes
+    the file to no other local identity.
     """
 
-    key = tmp_path / "shared.key"
+    directory = tmp_path / "delivered"
+    directory.mkdir()
+    directory.chmod(0o750)
+    key = directory / "server.key"
     key.write_text("key", encoding="utf-8")
     key.chmod(0o644)
     monkeypatch.setattr(os, "geteuid", lambda: 65534)
     monkeypatch.setattr(os, "getegid", lambda: 65534)
     monkeypatch.setattr(os, "getgroups", lambda: [65534])
+
+    check_private_key_access(key)
+
+
+def test_private_key_access_rejects_world_readable_keys_at_mount_roots(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A mount boundary alone does not verify restricted delivery.
+
+    An ordinary world-readable key directly beneath a mount point, a
+    filesystem root included, stays traversable by every identity, so the
+    mount's presence must not lend the file a restriction it does not
+    have.
+    """
+
+    directory = tmp_path / "mounted"
+    directory.mkdir()
+    directory.chmod(0o755)
+    key = directory / "server.key"
+    key.write_text("key", encoding="utf-8")
+    key.chmod(0o644)
+    monkeypatch.setattr(os, "geteuid", lambda: 65534)
+    monkeypatch.setattr(os, "getegid", lambda: 65534)
+    monkeypatch.setattr(os, "getgroups", lambda: [65534])
+    # The directory stands in for a mount root or the filesystem root
+    # itself: the traversal walk must stop there instead of climbing into
+    # the private temporary tree above it.
+    monkeypatch.setattr(os.path, "ismount", lambda target: Path(target) == directory)
 
     with pytest.raises(RuntimeServerError, match="world-readable"):
         check_private_key_access(key)

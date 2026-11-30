@@ -40,12 +40,13 @@ Both runtime server factories, the image server's asynchronous startup and
 the synchronous host-process construction helper, check the TLS key through
 one shared credential path before reading it: the check resolves symlinks,
 verifies the process can actually read the key, accepts every documented
-restricted arrangement including projected secret mounts whose access flows
-through other-read, and refuses a world-readable key when a restricted
-arrangement already works for the process or when no secret mount delivers
-it; the secret-mount arrangement is verified at the mount boundary, where
-the key itself or its containing directory is the mount point. Diagnostics
-name paths, modes, and owners, never key contents.
+restricted arrangement, and refuses a world-readable key when a restricted
+arrangement already works for the process or when no verified restriction
+contains its other-read exposure. Other-read is accepted only behind a
+verified restriction: the key file itself is the mount point, as a secret
+bind delivers it, or an ancestor directory withholds traverse from other
+identities. A mount boundary alone, a filesystem root included, is not a
+restriction. Diagnostics name paths, modes, and owners, never key contents.
 
 The supported transport floor is TLS 1.2 as implemented by the grpcio
 bundled BoringSSL; its Python API exposes no version or cipher overrides,
@@ -54,7 +55,8 @@ and none are invented. mTLS remains mandatory for TCP listeners.
 ## Consequences
 
 This is a deployment-policy change: key mounts that previously relied on a
-world-readable mode outside a secret mount can now be refused at startup,
+world-readable mode with no verified restriction can now be refused at
+startup,
 and an engine that cannot report its rootless mode, or that remaps
 container ids through user namespaces, fails the managed run fast instead
 of starting a container that cannot read its key. The restricted delivery

@@ -1179,14 +1179,13 @@ def check_private_key_access(path: Path) -> None:
 
     Every restricted arrangement the transport policy documents is accepted:
     an owner-only key, a group-readable key for a group this process belongs
-    to, and a secret-mount or projected layout whose access flows through
-    other-read because the runtime identity is neither the owner nor in the
-    group. That last arrangement is verified at the mount boundary: the key
-    itself or its containing directory must be the mount point, which is how
-    secret binds and projected volume mount paths deliver, so an ordinary
-    world-readable file is not mistaken for a delivered secret. A
-    world-readable key is refused when a restricted arrangement already
-    works for this process and when no secret mount delivers it, because the
+    to, and an other-read layout whose exposure a verified restriction
+    contains: the key file itself is the mount point, so a secret bind
+    delivered it in place of the tree beneath it, or an ancestor directory
+    withholds traverse from other identities, so no other local identity can
+    reach the file to read it. A world-readable key is refused when a
+    restricted arrangement already works for this process and when no
+    verified restriction contains its other-read exposure, because the
     broader mode grants read access to every local identity for no benefit.
     Symlinks are resolved, so a mounted secret that links to its real file
     is inspected at the target. Diagnostics name paths, modes, and owners,
@@ -1238,34 +1237,59 @@ def check_private_key_access(path: Path) -> None:
             "  restrict the key to its owner (chmod 0600) or to the runtime "
             "group (chmod 0640 with that group)"
         )
-    if not _delivered_through_secret_mount(path, resolved):
+    if not _verified_restricted_delivery(path, resolved):
         raise RuntimeServerError(
-            "the TLS private key is world-readable outside a secret mount\n"
+            "the TLS private key is world-readable without a verified restriction\n"
             f"  key path: {_diagnostic_path_text(path)}\n"
             f"  resolved: {_diagnostic_path_text(resolved)}\n"
             f"  mode: {mode:04o}, owner {status.st_uid}, group {status.st_gid}\n"
             "  restrict the key to its owner (chmod 0600) or to the runtime "
-            "group (chmod 0640 with that group), or deliver it through a "
-            "secret mount so the key or its directory is the mount point"
+            "group (chmod 0640 with that group), or deliver it where other "
+            "identities cannot reach it: a secret bind for the key file, or "
+            "a directory that withholds traverse from others"
         )
 
 
-def _delivered_through_secret_mount(path: Path, resolved: Path) -> bool:
-    """Whether a mount is the arrangement delivering the key.
+def _verified_restricted_delivery(path: Path, resolved: Path) -> bool:
+    """Whether a verifiable restriction contains the key's other-read exposure.
 
-    Orchestrators deliver secrets as mounts: the bind-mounted key file of a
-    secret bind, or the mounted directory of a projected volume. The mount
-    boundary is the restriction that makes other-read safe there, while a
-    world-readable key lying in an ordinary directory offers every local
-    identity the same access. Both the configured path and the
-    symlink-resolved target are considered, because projected volumes reach
-    the file through refresh links while a deployment may link into a mount.
+    Two arrangements verify it. The key file itself is the mount point, so a
+    secret bind delivered it in place of the tree beneath it and the mount
+    governs its exposure instead of the surrounding directory modes. Or an
+    ancestor directory withholds traverse from other identities, so
+    identities outside this process's owner and group cannot reach the file
+    to read it. Both the configured path and the symlink-resolved target
+    count as the key file, because a deployment may link to a bind-mounted
+    secret.
     """
 
-    return any(
-        os.path.ismount(candidate) or os.path.ismount(candidate.parent)
-        for candidate in (path, resolved)
-    )
+    if os.path.ismount(path) or os.path.ismount(resolved):
+        return True
+    return _traversal_is_restricted(resolved)
+
+
+def _traversal_is_restricted(resolved: Path) -> bool:
+    """Whether a directory others cannot traverse guards the resolved key.
+
+    The walk climbs from the key toward the root and stops at the nearest
+    mount point: above that boundary lies the listener's standard tree,
+    which never restricts, and an ordinary file directly beneath any mount
+    root, a filesystem root included, must not borrow the mount's boundary
+    as a restriction. A directory that withholds traverse from others,
+    while this process passes through its owner or group, confines the
+    key's other-read exposure to identities the operator chose.
+    """
+
+    for directory in resolved.parents:
+        try:
+            mode = stat.S_IMODE(directory.stat().st_mode)
+        except OSError:
+            return False
+        if not mode & 0o001:
+            return True
+        if os.path.ismount(directory):
+            return False
+    return False
 
 
 def _server_credentials(config: RuntimeServerConfig) -> grpc.ServerCredentials | None:
