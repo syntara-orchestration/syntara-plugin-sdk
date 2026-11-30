@@ -170,23 +170,17 @@ def test_managed_runtime_requires_openssl_instead_of_falling_back(
     assert "openssl is required" in raised.value.message
 
 
-def test_published_runtime_never_pulls_and_never_uses_the_host_network(
-    monkeypatch, tmp_path
-) -> None:
+def test_published_runtime_never_pulls_and_never_uses_the_host_network(monkeypatch) -> None:
     """The managed run command pins the pull policy and avoids host networking."""
 
-    from syntara_plugin.sdk.container_engine import _published_runtime, _TlsMaterial
+    from syntara_plugin.sdk.container_engine import _published_runtime
 
-    material = _TlsMaterial(
-        client_ca=tmp_path / "ca.crt",
-        client_certificate=tmp_path / "client.crt",
-        client_key=tmp_path / "client.key",
-        server_certificate=tmp_path / "server.crt",
-        server_key=tmp_path / "server.key",
-    )
+    material = _fake_material()
     commands: list[list[str]] = []
 
     def fake_run(command, **_kwargs):
+        if command[1:3] == ["container", "inspect"]:
+            return _mapping_response()
         commands.append(list(command))
         return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
 
@@ -205,6 +199,42 @@ def test_published_runtime_never_pulls_and_never_uses_the_host_network(
     # can read its status and log, and the finally-block removal stays the
     # single cleanup path.
     assert "--rm" not in run_command
+
+
+@pytest.mark.parametrize("engine_name", ["podman", "docker"])
+def test_engine_assigns_and_reports_the_published_loopback_port(monkeypatch, engine_name) -> None:
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append((list(command), kwargs))
+        if command[1] == "run":
+            return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
+        assert command == [
+            engine_name,
+            "container",
+            "inspect",
+            "--format",
+            "{{json .NetworkSettings.Ports}}",
+            "a-name",
+        ]
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"50051/tcp": [{"HostIp": "127.0.0.1", "HostPort": "43123"}]}),
+            stderr="",
+        )
+
+    monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        container_engine, "_free_port", lambda: pytest.fail("engine must assign the port")
+    )
+    runtime = container_engine._published_runtime(
+        container_engine.ContainerEngine(engine_name), "image", "a-name", _fake_material()
+    )
+
+    assert runtime.address == "127.0.0.1:43123"
+    run_command = commands[0][0]
+    assert run_command[run_command.index("--publish") + 1] == "127.0.0.1::50051"
+    assert commands[1][1]["timeout"] == container_engine._INSPECT_TIMEOUT_SECONDS
 
 
 def test_macos_podman_probe_uses_the_internal_network_tunnel(monkeypatch, tmp_path) -> None:
@@ -360,6 +390,8 @@ def test_managed_runtime_attaches_the_liveness_probe(monkeypatch, tmp_path) -> N
     commands: list[list[str]] = []
 
     def fake_run(command, **_kwargs):
+        if command[1:3] == ["container", "inspect"]:
+            return _mapping_response()
         commands.append(list(command))
         return SimpleNamespace(returncode=0, stdout="true 0\n", stderr="")
 
@@ -403,6 +435,8 @@ def test_managed_runtime_mounts_selected_resolved_revision(monkeypatch, tmp_path
     mounted: list[Path] = []
 
     def fake_run(command, **_kwargs):
+        if command[1:3] == ["container", "inspect"]:
+            return _mapping_response()
         if command[1] == "run":
             volume = next(value for value in command if ":/run/syntara/resolved.json:" in value)
             path = Path(volume.split(":", 1)[0])
@@ -477,7 +511,7 @@ def test_a_startup_failure_still_removes_the_container(monkeypatch) -> None:
     monkeypatch.setattr(
         container_engine.subprocess,
         "run",
-        lambda command, **_kwargs: SimpleNamespace(returncode=0, stdout="id", stderr=""),
+        lambda command, **_kwargs: _mapping_response(),
     )
     monkeypatch.setattr(
         container_engine,
@@ -538,19 +572,15 @@ def test_docker_connection_failure_is_reported_as_an_unusable_engine(
     assert "not usable" in raised.value.message
 
 
-def test_mounted_tls_material_is_relabelled_for_both_engines(monkeypatch, tmp_path) -> None:
+def test_mounted_tls_material_is_relabelled_for_both_engines(monkeypatch) -> None:
     """Both podman and docker mounts carry the SELinux relabel flag."""
 
-    material = container_engine._TlsMaterial(
-        client_ca=tmp_path / "ca.crt",
-        client_certificate=tmp_path / "client.crt",
-        client_key=tmp_path / "client.key",
-        server_certificate=tmp_path / "server.crt",
-        server_key=tmp_path / "server.key",
-    )
+    material = _fake_material()
     commands: list[list[str]] = []
 
     def fake_run(command, **_kwargs):
+        if command[1:3] == ["container", "inspect"]:
+            return _mapping_response()
         commands.append(list(command))
         return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
 
@@ -681,6 +711,14 @@ def test_removal_failure_warns_only_when_the_container_remains(monkeypatch, caps
     assert capsys.readouterr().err == ""
 
 
+def _mapping_response(port: int = 43123):
+    return SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"50051/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}),
+        stderr="",
+    )
+
+
 def _fake_material():
     from syntara_plugin.sdk.container_engine import _TlsMaterial
 
@@ -710,7 +748,7 @@ def test_sigterm_runs_the_cleanup(monkeypatch) -> None:
     monkeypatch.setattr(
         ce.subprocess,
         "run",
-        lambda command, **_k: SimpleNamespace(returncode=0, stdout="id", stderr=""),
+        lambda command, **_k: _mapping_response(),
     )
     monkeypatch.setattr(
         ce, "_container_liveness", lambda *a, **k: (lambda: None)
@@ -744,6 +782,8 @@ def test_managed_runtime_mounts_nothing_without_credentials(monkeypatch, tmp_pat
     seen: list[list[str]] = []
 
     def fake_run(command, **_kwargs):
+        if command[1:3] == ["container", "inspect"]:
+            return _mapping_response()
         if command[1] == "run":
             seen.append(list(command))
         return SimpleNamespace(returncode=0, stdout="true 0\n", stderr="")
@@ -791,3 +831,139 @@ def test_loaded_image_verification_rejects_a_different_or_failed_inspect(
 
     with pytest.raises(RunExecutionError, match="does not match the selected OCI archive"):
         container_engine._verify_loaded_image("localhost/loaded:tag", f"sha256:{_CONFIG_HEX}")
+
+
+@pytest.mark.parametrize(
+    "ports",
+    [
+        None,
+        {},
+        {"50051/tcp": None},
+        {"50051/tcp": []},
+        {"50051/tcp": [{"HostIp": "0.0.0.0", "HostPort": "1234"}]},
+        {"50051/tcp": [{"HostIp": "::1", "HostPort": "1234"}]},
+        {"50051/tcp": [{"HostIp": "127.0.0.1", "HostPort": "0"}]},
+        {"50051/tcp": [{"HostIp": "127.0.0.1", "HostPort": "65536"}]},
+        {"50051/tcp": [{"HostIp": "127.0.0.1", "HostPort": "１２３"}]},
+        {"50051/tcp": [{"HostIp": "127.0.0.1", "HostPort": 1234}]},
+        {"50051/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1234"}] * 2},
+    ],
+)
+def test_invalid_port_mapping_fails_closed_and_cleans_up(monkeypatch, ports) -> None:
+    removed = []
+    monkeypatch.setattr(
+        container_engine, "_select_engine", lambda image: container_engine.ContainerEngine("podman")
+    )
+    monkeypatch.setattr(
+        container_engine, "_generate_tls_material", lambda directory: _fake_material()
+    )
+    monkeypatch.setattr(
+        container_engine, "_remove_container", lambda engine, name: removed.append(name)
+    )
+
+    def fake_run(command, **kwargs):
+        if command[1:3] == ["container", "inspect"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(ports), stderr="private detail")
+        if command[1] == "inspect":
+            return SimpleNamespace(returncode=0, stdout="true 0", stderr="")
+        return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
+
+    monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+    runtime = container_engine.managed_runtime("image")
+    with pytest.raises(RunExecutionError, match="loopback port") as raised:
+        with runtime:
+            pass
+    assert "private detail" not in str(raised.value)
+    assert len(removed) == 1
+
+
+@pytest.mark.parametrize("failure", ["malformed", "failed", "timeout", "oserror"])
+def test_inspect_failure_is_safe_and_cleans_up(monkeypatch, failure) -> None:
+    removed = []
+    monkeypatch.setattr(
+        container_engine, "_select_engine", lambda image: container_engine.ContainerEngine("docker")
+    )
+    monkeypatch.setattr(
+        container_engine, "_generate_tls_material", lambda directory: _fake_material()
+    )
+    monkeypatch.setattr(
+        container_engine, "_remove_container", lambda engine, name: removed.append(name)
+    )
+
+    def fake_run(command, **kwargs):
+        if command[1:3] == ["container", "inspect"]:
+            if failure == "timeout":
+                raise container_engine.subprocess.TimeoutExpired(command, 30)
+            if failure == "oserror":
+                raise OSError("private detail")
+            return SimpleNamespace(
+                returncode=1 if failure == "failed" else 0,
+                stdout="private detail",
+                stderr="private detail",
+            )
+        return SimpleNamespace(returncode=0, stdout="true 0", stderr="")
+
+    monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+    runtime = container_engine.managed_runtime("image")
+    with pytest.raises(RunExecutionError, match="loopback port") as raised:
+        with runtime:
+            pass
+    assert "private detail" not in str(raised.value)
+    assert len(removed) == 1
+
+
+def test_missing_mapping_from_exited_container_preserves_scrubbed_logs(monkeypatch) -> None:
+    removed = []
+    monkeypatch.setattr(
+        container_engine, "_select_engine", lambda image: container_engine.ContainerEngine("podman")
+    )
+    monkeypatch.setattr(
+        container_engine, "_generate_tls_material", lambda directory: _fake_material()
+    )
+    monkeypatch.setattr(
+        container_engine, "_remove_container", lambda engine, name: removed.append(name)
+    )
+
+    def fake_run(command, **kwargs):
+        if command[1:3] == ["container", "inspect"]:
+            return SimpleNamespace(returncode=0, stdout='{"50051/tcp": null}', stderr="")
+        if command[1] == "inspect":
+            return SimpleNamespace(returncode=0, stdout="false 42", stderr="")
+        if command[1] == "logs":
+            return SimpleNamespace(returncode=0, stdout="failure: secret-token", stderr="")
+        return SimpleNamespace(returncode=0, stdout="id", stderr="")
+
+    monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+    runtime = container_engine.managed_runtime(
+        "image", scrub=lambda s: s.replace("secret-token", "***")
+    )
+    with pytest.raises(RunExecutionError, match="exited with status 42") as raised:
+        with runtime:
+            pass
+    assert "failure: ***" in raised.value.detail
+    assert "secret-token" not in str(raised.value.detail)
+    assert len(removed) == 1
+
+
+def test_concurrent_runs_inspect_their_own_assigned_ports(monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    barrier = __import__("threading").Barrier(8)
+
+    def fake_run(command, **kwargs):
+        if command[1] == "run":
+            barrier.wait(timeout=5)
+            return SimpleNamespace(returncode=0, stdout="id", stderr="")
+        name = command[-1]
+        return _mapping_response(43000 + int(name.removeprefix("run-")))
+
+    monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+
+    def start(index):
+        return container_engine._published_runtime(
+            container_engine.ContainerEngine("podman"), "image", f"run-{index}", _fake_material()
+        ).address
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        addresses = list(pool.map(start, range(8)))
+    assert addresses == [f"127.0.0.1:{43000 + i}" for i in range(8)]
