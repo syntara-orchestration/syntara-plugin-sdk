@@ -48,8 +48,7 @@ server had to hand-roll `grpc.server` plus registration plus
 - Plaintext TCP remains reachable only through the low-level API, where it is
   the caller's documented responsibility; the supported paths never enable
   it.
-- The testing harness's plaintext loopback endpoint stays until it migrates
-  to private IPC, and TLS key access and lifecycle policy stays separate;
-  both are explicitly out of scope here.
+- The testing harness now uses a private Unix socket; TLS key access and
+  lifecycle policy remain separate.
 - The Execution Plane worker's plaintext port-forwarded channel is
   unaffected: the low-level API and its callers are preserved.

@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import socket
+import tempfile
 import threading
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import MagicMock, patch
@@ -55,6 +59,8 @@ Transport = Literal["direct", "container"]
 _MAX_INVOCATION_JSON_BYTES = 1_048_576
 _MIN_TIMEOUT_SECONDS = 1
 _MAX_TIMEOUT_SECONDS = 86_400
+# macOS has the smallest sun_path limit of the supported Unix platforms.
+_MAX_UNIX_SOCKET_PATH_BYTES = 103
 
 
 def _json_round_trip(value: Mapping[str, Any], field: str) -> dict[str, Any]:
@@ -344,8 +350,9 @@ def invoke_step_in_container(
 
     The adapter path runs the same registered implementation, validation, and
     result wrapping as the direct path, then carries the terminal result over
-    the container gRPC ABI. The server and channel are process-local
-    (``127.0.0.1``); authors never construct a ``ContainerInvocation``.
+    the container gRPC ABI over a Unix socket in an owner-only temporary
+    directory. This helper requires Unix socket support; authors never
+    construct a ``ContainerInvocation``.
 
     A preset ``cancelled`` context is a direct-path feature: the container
     path delivers cooperative cancellation through the transport, so a
@@ -377,29 +384,52 @@ def invoke_step_in_container(
         context = build_execution_context()
     context = validate_execution_context(context)
     inputs, context = _prepare_invocation(inputs, context)
-    scoped_provider = None
-    if context._provider is not None:
-        scoped_provider = context._provider.restrict(
-            frozenset(binding.descriptor.credential_names), lambda document: None
-        )
+    # The directory is removed after every other resource, even when a later
+    # cleanup callback raises. ExitStack continues running its callbacks.
+    with ExitStack() as directory_cleanup, ExitStack() as cleanup:
+        cleanup.callback(_close_toolbox, context.toolbox)
+        scoped_provider = None
+        if context._provider is not None:
+            scoped_provider = context._provider.restrict(
+                frozenset(binding.descriptor.credential_names), lambda document: None
+            )
+            cleanup.callback(scoped_provider.close)
 
-    def read_credential(request: CredentialRequestContext) -> Mapping[str, Any]:
-        assert scoped_provider is not None
-        if request.cancelled:
-            raise CredentialAccessError("expired")
-        return scoped_provider.read(request.name)
-    bounded_handler = BoundedStepHandler(
-        container_step_for_binding(binding), timeout_seconds
-    )
-    registry = StepRegistry({binding.descriptor.step_identity: bounded_handler})
-    server = grpc.server(ThreadPoolExecutor(max_workers=2))
-    add_container_runtime_service(
-        server, registry, install_sigterm_shutdown=False
-    )
-    port = server.add_insecure_port("127.0.0.1:0")
-    server.start()
-    channel = grpc.insecure_channel(f"127.0.0.1:{port}")
-    try:
+        def read_credential(request: CredentialRequestContext) -> Mapping[str, Any]:
+            assert scoped_provider is not None
+            if request.cancelled:
+                raise CredentialAccessError("expired")
+            return scoped_provider.read(request.name)
+
+        if os.name != "posix" or not hasattr(socket, "AF_UNIX"):
+            raise HarnessUsageError("the container test helper requires Unix socket support")
+        directory = tempfile.mkdtemp(prefix="syntara-test-", dir="/tmp")
+        directory_cleanup.callback(shutil.rmtree, directory)
+        socket_path = os.path.join(directory, "runtime.sock")
+        if len(os.fsencode(socket_path)) > _MAX_UNIX_SOCKET_PATH_BYTES:
+            raise HarnessUsageError("the private Unix socket path is too long")
+
+        bounded_handler = BoundedStepHandler(
+            container_step_for_binding(binding), timeout_seconds
+        )
+        registry = StepRegistry({binding.descriptor.step_identity: bounded_handler})
+        executor = ThreadPoolExecutor(max_workers=2)
+        cleanup.callback(executor.shutdown, wait=True)
+        server = grpc.server(executor, options=[("grpc.so_reuseport", 0)])
+        cleanup.callback(lambda: server.stop(None).wait())
+        service = add_container_runtime_service(server, registry, install_sigterm_shutdown=False)
+        # Shutdown revokes callbacks before waiting for the server to stop.
+        cleanup.callback(service.shutdown)
+        address = f"unix:{socket_path}"
+        try:
+            bound = server.add_insecure_port(address)
+        except RuntimeError as error:
+            raise HarnessUsageError("could not bind the private Unix socket") from error
+        if bound == 0:
+            raise HarnessUsageError("could not bind the private Unix socket")
+        server.start()
+        channel = grpc.insecure_channel(address)
+        cleanup.callback(channel.close)
         client = ContainerClient(channel)
         invocation = ContainerInvocation(
             invocation_id=context.invocation_id,
@@ -413,15 +443,16 @@ def invoke_step_in_container(
         with _counting_run(binding.step) as spy:
             try:
                 result: ContainerResult | None = None
-                for event in client.stream(
+                with closing(client.stream(
                     invocation,
                     credential_handler=read_credential if scoped_provider is not None else None,
-                ):
-                    if isinstance(event, ContainerLogBatch):
-                        records.extend(event.records)
-                        dropped_count += event.dropped_count
-                    elif isinstance(event, ContainerResult):
-                        result = event
+                )) as stream:
+                    for event in stream:
+                        if isinstance(event, ContainerLogBatch):
+                            records.extend(event.records)
+                            dropped_count += event.dropped_count
+                        elif isinstance(event, ContainerResult):
+                            result = event
             except ContainerRemoteError as remote_error:
                 return _raised_outcome(
                     spy, remote_error, "container", LogCapture(tuple(records), dropped_count)
@@ -444,9 +475,3 @@ def invoke_step_in_container(
             raw=result,
             logs=LogCapture(tuple(records), dropped_count),
         )
-    finally:
-        if scoped_provider is not None:
-            scoped_provider.close()
-        _close_toolbox(context.toolbox)
-        channel.close()
-        server.stop(None)

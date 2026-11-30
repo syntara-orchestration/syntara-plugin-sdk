@@ -867,7 +867,7 @@ The tests use the harness fixtures, which pytest loads automatically when the
 ### Prove both execution paths agree
 
 The harness runs a step type two ways: directly in Python with `invoke_step`, and
-over a loopback gRPC server with `invoke_step_in_container`. The
+over a private Unix socket with `invoke_step_in_container`. The
 `check_step_conformance` helper checks the core guarantees in one call. The
 following test is from
 `examples/python-steps/tests/test_create_issue_action.py`:

@@ -50,8 +50,8 @@ Use a private temporary directory and fake JSON credential documents. The path
 must be directly inside that directory. Bind the step type with `bind_step` so its
 compiled integration and recipe declarations authorize the identifier. The
 same context works with `invoke_step` and `invoke_step_in_container`; the latter
-sends a fake document over its loopback callback. Custom in-process providers
-must implement the restricted provider contract described in
+sends a fake document over its private Unix socket callback. Custom in-process
+providers must implement the restricted provider contract described in
 [credential access](runtime-and-oci.md#credential-access).
 
 Contexts supplied by the testing harness expose the same read-only
@@ -75,8 +75,10 @@ outcome = invoke_step(binding, {"title": "Broken build"}, context=ctx)
   `StandardOutputWrapper` construction. No `ContainerInvocation` or gRPC
   server is used. The helper calls public `runtime.invoke`.
 - `invoke_step_in_container` runs the same registered implementation over a
-  real in-process gRPC server on `127.0.0.1` through the container adapter.
-  The adapter calls public `runtime.invoke`; authors never construct a
+  real in-process gRPC server through a Unix socket in a fresh owner-only
+  temporary directory. The helper requires Unix socket support and removes the
+  directory after each invocation. The adapter calls public `runtime.invoke`;
+  authors never construct a
   `ContainerInvocation`. Public direct and gRPC callers share this invocation
   function. The test helper's direct path calls `StepExecutor` itself. Two
   boundaries apply only to the container helper:
