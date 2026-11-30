@@ -292,6 +292,13 @@ def _parser(*, json_errors: bool = False) -> argparse.ArgumentParser:
     test_init = commands.add_parser(
         "test-init",
         help="Generate local pytest tests for custom-runner step types.",
+        description=(
+            "Generate local pytest tests for custom-runner step types."
+            " Selecting targets imports the workspace's author modules, so"
+            " import-time code may run before any file is generated; run"
+            " this command only in trusted workspaces, as with source"
+            " execution and pytest."
+        ),
     )
     test_init.add_argument(
         "manifest",

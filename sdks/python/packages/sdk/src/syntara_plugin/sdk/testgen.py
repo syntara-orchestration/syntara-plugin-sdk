@@ -14,6 +14,9 @@ business-valid payload, because only the implementation's business rules can
 make a schema-valid placeholder business-valid. The scaffolded case is also
 validated against the compiled input schema, and any schema errors are
 quoted in the skip marker's TODO when no placeholder can satisfy them.
+
+Author-controlled text (the manifest filename, schema diagnostics) renders as
+escaped comment data: it can never add a statement to a generated module.
 """
 
 from __future__ import annotations
@@ -33,11 +36,39 @@ from .authoring import BuildRequest, compile_workspace
 _MAX_INVALID_CASES = 8
 _IDENTIFIER_SAFE = re.compile(r"[^a-z0-9]")
 
+# Every code point that could start a new physical line is escaped so
+# author-controlled text rendered into a generated comment (the manifest
+# filename, schema diagnostics) can never uncomment a line or add a
+# statement: the C0 range, DEL, the C1 range (which includes NEL), and the
+# Unicode line and paragraph separators. Quotes and backslashes are inert
+# inside a comment, so they pass through unchanged.
+_COMMENT_ESCAPES: dict[int, str] = {
+    code: f"\\u{code:04x}" for code in (0x7F, *range(0x80, 0xA0), 0x2028, 0x2029, *range(0x20))
+}
+_COMMENT_ESCAPES.update({ord("\t"): "\\t", ord("\n"): "\\n", ord("\r"): "\\r"})
+
+
+def _comment_text(text: str) -> str:
+    """Escape control and line-separator characters for generated comments.
+
+    The result cannot start a new physical line, so it stays on the single
+    comment line the template prefixed.
+    """
+
+    return text.translate(_COMMENT_ESCAPES)
+
+
+# The module docstring interpolates only contract-validated values: the
+# identity is identifier-validated by the canonical contract and the kind is
+# filtered to the custom-runner step kinds below, because a triple-quoted
+# string can be terminated early by quotes in less-trusted text. The
+# manifest filename, a filesystem name no contract validates, renders as the
+# sanitized comment line below the docstring instead.
 _TEMPLATE = '''"""Generated local tests for the {identity} {kind} step type.
 
-Regenerate with: syntara-plugin test-init {manifest} --force
 Review the TODO markers and extend the cases with business-specific payloads.
 """
+# Regenerate with: syntara-plugin test-init {manifest} --force
 
 from __future__ import annotations
 
@@ -245,7 +276,7 @@ def _plan_test_modules(
                 _TEMPLATE.format(
                     identity=target["identity"],
                     kind=target["kind"],
-                    manifest=manifest_name,
+                    manifest=_comment_text(manifest_name),
                     entry_point=entry_point,
                     workspace_relative=workspace_relative,
                     valid_cases=_render_cases([valid]),
@@ -331,12 +362,14 @@ def _skip_guard(valid_errors: list[str]) -> str:
     The marker is always emitted: a schema-valid placeholder can still violate
     business invariants, so the valid-input and equivalence tests stay skipped
     until the author supplies a business-valid payload. Schema errors, when
-    present, are quoted in the TODO.
+    present, are quoted in the TODO. Each diagnostic is escaped onto exactly
+    one comment line, so a schema that reports multiline or control-laden
+    messages cannot uncomment a line or inject a statement.
     """
 
     schema_note = ""
     if valid_errors:
-        lines = "\n".join(f"#   {error}" for error in valid_errors)
+        lines = "\n".join(f"#   {_comment_text(error)}" for error in valid_errors)
         schema_note = (
             "# The placeholder also fails the declared input schema; schema\n"
             "# validation reported:\n" + lines

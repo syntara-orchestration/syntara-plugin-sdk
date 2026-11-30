@@ -280,6 +280,12 @@ non-Python target with its own language's tooling and, after
 `syntara-plugin build`, with `syntara-plugin run --mode image --release
 dist/release.json --image-option <option>`.
 
+Selecting targets makes the workspace importable and loads every declared
+custom-runner entry point in-process, so import-time code in author modules
+may run before any file is generated. Run `test-init` only in trusted
+workspaces, exactly as you would `syntara-plugin run --mode source` or
+`pytest` itself.
+
 A generated suite never fails on first run: the derived invalid-input test
 runs immediately, while the valid-input and equivalence tests are skipped
 until you replace the scaffolded placeholder with a business-valid payload
@@ -291,6 +297,9 @@ skip marker's TODO quotes the schema errors.
 syntara-plugin test-init path/to/plugin.yaml
 pytest tests -q
 ```
+
+In a workspace that already has a `tests/` directory, pass `--tests-dir` to
+keep the generated modules separate from hand-written tests.
 
 ## A runnable example
 
