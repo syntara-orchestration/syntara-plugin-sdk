@@ -68,6 +68,8 @@ with their own ownership, which no host-side group grant can match, so the
 managed run refuses on non-Linux hosts until that presentation is
 verified and a correct grant is designed. The Execution
 Plane and any deployment that mounts its own TLS material should deliver
-the key through its owner, its group, or a projected secret, and must
+the key through its owner, its group, or a directory other identities
+cannot traverse (a plain projected secret with a world-readable mode and
+publicly traversable mount directories is refused), and must
 monitor long-lived certificate validity externally: the runtime performs no
 revocation, SAN authorization, or renewal.
