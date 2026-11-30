@@ -371,6 +371,61 @@ def _generate_tls_material(
     )
 
 
+def _generate_untrusted_client_material(directory: Path) -> tuple[Path, Path]:
+    """A valid client certificate signed by a CA the server does not trust."""
+
+    ca_key = directory / "untrusted-ca.key"
+    ca_certificate = directory / "untrusted-ca.crt"
+    _run_openssl(
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        str(ca_key),
+        "-out",
+        str(ca_certificate),
+        "-days",
+        "1",
+        "-subj",
+        "/CN=runtime-test-untrusted-ca",
+    )
+    key = directory / "untrusted-client.key"
+    request = directory / "untrusted-client.csr"
+    certificate = directory / "untrusted-client.crt"
+    _run_openssl(
+        "req",
+        "-new",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        str(key),
+        "-out",
+        str(request),
+        "-subj",
+        "/CN=runtime-test-untrusted-client",
+    )
+    _run_openssl(
+        "x509",
+        "-req",
+        "-in",
+        str(request),
+        "-CA",
+        str(ca_certificate),
+        "-CAkey",
+        str(ca_key),
+        "-CAcreateserial",
+        "-out",
+        str(certificate),
+        "-days",
+        "1",
+        "-sha256",
+    )
+    return certificate, key
+
+
 def test_runtime_server_serves_health_and_executes_a_bound_step(tmp_path: Path) -> None:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -1643,6 +1698,23 @@ def _tls_runtime_fixture(
     return config, certificate, key, client_ca, client_certificate, client_key
 
 
+def _health_probe_reachable(address: str, credentials: grpc.ChannelCredentials) -> bool:
+    """Whether a client with these credentials completes a Health RPC."""
+
+    channel = grpc.secure_channel(address, credentials)
+    try:
+        grpc.channel_ready_future(channel).result(timeout=5)
+        try:
+            ContainerClient(channel).health(timeout_seconds=3)
+            return True
+        except Exception:  # noqa: BLE001 - refusal is expected
+            return False
+    except Exception:  # noqa: BLE001 - refusal is expected
+        return False
+    finally:
+        channel.close()
+
+
 def test_runtime_startup_reports_an_unreadable_tls_key(tmp_path: Path) -> None:
     """The startup diagnostic names the path instead of a bare read failure."""
 
@@ -1749,25 +1821,60 @@ def test_runtime_server_refuses_a_channel_without_a_client_certificate(
         server = create_runtime_server(config)
         await server.start()
         try:
-            def probe_without_certificate() -> bool:
-                credentials = grpc.ssl_channel_credentials(
-                    root_certificates=client_ca.read_bytes()
-                )
-                channel = grpc.secure_channel(address, credentials)
-                try:
-                    grpc.channel_ready_future(channel).result(timeout=5)
-                    try:
-                        ContainerClient(channel).health(timeout_seconds=3)
-                        return True
-                    except Exception:  # noqa: BLE001 - refusal is expected
-                        return False
-                except Exception:  # noqa: BLE001 - refusal is expected
-                    return False
-                finally:
-                    channel.close()
+            reachable = await asyncio.to_thread(
+                _health_probe_reachable,
+                address,
+                grpc.ssl_channel_credentials(root_certificates=client_ca.read_bytes()),
+            )
+            assert not reachable, "the runtime served a client without a certificate"
+        finally:
+            await server.stop(grace=0)
 
-            usable = await asyncio.to_thread(probe_without_certificate)
-            assert not usable, "the runtime served a client without a certificate"
+    asyncio.run(scenario())
+
+
+def test_runtime_server_refuses_a_client_certificate_from_an_untrusted_ca(
+    tmp_path: Path,
+) -> None:
+    """Client authorization is scoped to the mounted CA.
+
+    Both probes trust the server, so the failed handshake is specifically
+    the server rejecting a client certificate signed by a different CA; the
+    trusted client stays as the positive control.
+    """
+
+    config, _certificate, _key, client_ca, client_certificate, client_key = (
+        _tls_runtime_fixture(tmp_path)
+    )
+    untrusted_certificate, untrusted_key = _generate_untrusted_client_material(tmp_path)
+    address = config.address
+
+    async def scenario() -> None:
+        server = create_runtime_server(config)
+        await server.start()
+        try:
+            trusted = await asyncio.to_thread(
+                _health_probe_reachable,
+                address,
+                grpc.ssl_channel_credentials(
+                    root_certificates=client_ca.read_bytes(),
+                    certificate_chain=client_certificate.read_bytes(),
+                    private_key=client_key.read_bytes(),
+                ),
+            )
+            untrusted = await asyncio.to_thread(
+                _health_probe_reachable,
+                address,
+                grpc.ssl_channel_credentials(
+                    root_certificates=client_ca.read_bytes(),
+                    certificate_chain=untrusted_certificate.read_bytes(),
+                    private_key=untrusted_key.read_bytes(),
+                ),
+            )
+            assert trusted, "the trusted client could not reach the runtime"
+            assert not untrusted, (
+                "the runtime served a client certificate from an untrusted CA"
+            )
         finally:
             await server.stop(grace=0)
 
