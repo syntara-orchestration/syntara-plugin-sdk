@@ -341,6 +341,47 @@ rejected at compilation with a remediation diagnostic; use a bound within
 like `1:30.0` follow the same rule: the exact base-60 value must be a number
 the double format carries exactly.
 
+### Deprecate an input field
+
+Add `deprecated: true` to an input field when callers should migrate away
+from it. Use it directly under the input schema's root `properties` for an
+Action, Control, or Trigger. The same annotation works in `kind: inline`
+schemas and schema assets. The standard boolean flag is enough to mark a
+field. Add `x-syntara-deprecation` alongside it if callers need more guidance.
+
+```yaml
+$schema: https://json-schema.org/draft/2020-12/schema
+type: object
+properties:
+  repositoryName:
+    type: string
+    deprecated: true
+    x-syntara-deprecation:
+      message: Use repository instead.
+      replacement: /repository
+      removalVersion: 2.0.0
+  repository:
+    type: string
+```
+
+All three extension fields are optional. `message` must contain text.
+`replacement` is a JSON Pointer into the input payload, starting with `/`.
+For example, `/repository/name` points to a nested value. `removalVersion`
+uses the same syntax as the plugin's `metadata.version` and records a planned
+release. See the [normative annotation rules](../contracts/README.md#step-input-deprecation-annotations).
+
+Deprecation leaves input validation and execution behavior to the existing
+schema and step implementation. Keep the old field in the schema while you
+support it and decide how the step handles requests that supply both fields.
+Publish a schema and implementation change when you remove the old field.
+The SDK checks metadata on directly declared top-level input properties.
+This check skips nested properties and does not follow `$ref` or schema
+composition to discover deprecated fields.
+
+Both annotations are preserved in the compiled input schema and packaged
+descriptor. Adding or editing either changes the input schema digest and
+the step and plugin revision IDs, even when the same payloads remain valid.
+
 ### Input presentation
 
 An executable step type may add `spec.inputPresentation` when the form needs

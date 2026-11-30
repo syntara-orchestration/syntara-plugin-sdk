@@ -1477,6 +1477,12 @@ def _print_workspace_result(
         print(f"Valid: {arguments.manifest} ({result.digest}, {len(result.assets)} bundled assets)")
 
 
+def _diagnostic_line(text: str) -> str:
+    """Keep author-supplied text on one terminal line."""
+
+    return "".join(character if character.isprintable() else repr(character)[1:-1] for character in text)
+
+
 def _print_compilation_failure(
     arguments: argparse.Namespace,
     error: CompilationError,
@@ -1497,11 +1503,9 @@ def _print_compilation_failure(
         return
     for diagnostic in error.diagnostics:
         location = diagnostic.location
-        print(
-            f"{location.file}:{location.line}:{location.column}: {diagnostic.code}: {diagnostic.message}",
-            file=sys.stderr,
-        )
-        print(f"  fix: {diagnostic.remediation}", file=sys.stderr)
+        line = f"{location.file}:{location.line}:{location.column}: {diagnostic.code}: {diagnostic.message}"
+        print(_diagnostic_line(line), file=sys.stderr)
+        print(f"  fix: {_diagnostic_line(diagnostic.remediation)}", file=sys.stderr)
     if next_steps:
         print(file=sys.stderr)
         print("Next:", file=sys.stderr)

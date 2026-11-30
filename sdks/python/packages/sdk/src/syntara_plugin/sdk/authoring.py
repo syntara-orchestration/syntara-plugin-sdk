@@ -8,7 +8,7 @@ import os
 import re
 import stat
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -60,6 +60,8 @@ _PYTHON_SDK_PRE_RELEASE = re.compile(
     r"(?:(?P<phase>a|b|rc)(?P<serial>0|[1-9][0-9]*))?$"
 )
 _SEMVER_PRE_RELEASE_PHASE = {"a": "alpha", "b": "beta", "rc": "rc"}
+_INPUT_DEPRECATION = "x-syntara-deprecation"
+_NON_ROOT_JSON_POINTER = re.compile(r"(?:/(?:[^~/]|~[01])*)+")
 
 
 @dataclass(frozen=True, order=True)
@@ -890,7 +892,7 @@ def _document_source(
         return None
     canonical = _ordered(value)
     _validate_typed_document(
-        canonical, target_path, diagnostics, bundle, document_kind, field_name
+        canonical, target_path, diagnostics, bundle, document_kind, field_name, asset_path=asset_path
     )
     try:
         canonical_digest = _canonical_digest(canonical)
@@ -1386,6 +1388,9 @@ def _validate_schema_document(
     target_path: str,
     diagnostics: list[Diagnostic],
     field_name: str,
+    bundle: ContractBundle,
+    *,
+    asset_path: str | None,
 ) -> None:
     if not isinstance(value, Mapping):
         diagnostics.append(
@@ -1410,15 +1415,22 @@ def _validate_schema_document(
         )
         return
     except SchemaError as error:
-        diagnostics.append(
-            _diagnostic(
-                "SCHEMA_DOCUMENT_INVALID",
-                f"Invalid JSON Schema: {error.message}",
-                target_path,
-                "Correct the JSON Schema before compiling.",
+        if field_name == "input":
+            location = _input_schema_location(target_path, asset_path)
+            diagnostics.append(_schema_error(location, tuple(error.absolute_path), error.message))
+        else:
+            diagnostics.append(
+                _diagnostic(
+                    "SCHEMA_DOCUMENT_INVALID",
+                    f"Invalid JSON Schema: {error.message}",
+                    target_path,
+                    "Correct the JSON Schema before compiling.",
+                )
             )
-        )
         return
+    if field_name == "input":
+        location = _input_schema_location(target_path, asset_path)
+        _validate_input_deprecations(value, location, bundle, diagnostics)
     if field_name != "error":
         return
     try:
@@ -1435,6 +1447,68 @@ def _validate_schema_document(
         )
 
 
+def _input_schema_location(target_path: str, asset_path: str | None) -> SourceLocation:
+    if asset_path:
+        return SourceLocation(asset_path)
+    return SourceLocation(target_path, "$/spec/input/value")
+
+
+def _schema_error(
+    location: SourceLocation, path: Sequence[str | int], message: str
+) -> Diagnostic:
+    pointer = "".join(f"/{str(part).replace('~', '~0').replace('/', '~1')}" for part in path)
+    location = replace(location, path=location.path + pointer)
+    return Diagnostic(
+        "SCHEMA_DOCUMENT_INVALID",
+        f"Invalid JSON Schema at {location.path}: {message}",
+        location,
+        "Correct the JSON Schema before compiling.",
+    )
+
+
+def _validate_input_deprecations(
+    schema: Mapping[str, Any],
+    location: SourceLocation,
+    bundle: ContractBundle,
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Check annotation data only on the input schema's directly declared properties."""
+
+    properties = schema.get("properties", {})
+    metadata = bundle.documents["common.schema.json"]["$defs"]["metadata"]
+    plugin_version_pattern = metadata["properties"]["version"]["pattern"]
+    for name, property_schema in properties.items():
+        if isinstance(property_schema, Mapping) and _INPUT_DEPRECATION in property_schema:
+            path = ("properties", name, _INPUT_DEPRECATION)
+            for suffix, message in _input_deprecation_errors(property_schema, plugin_version_pattern):
+                diagnostics.append(_schema_error(location, (*path, *suffix), message))
+
+
+def _input_deprecation_errors(
+    property_schema: Mapping[str, Any], plugin_version_pattern: str
+) -> Iterator[tuple[tuple[str, ...], str]]:
+    if property_schema.get("deprecated") is not True:
+        yield (), f"{_INPUT_DEPRECATION} requires deprecated: true on the same property."
+        return
+    annotation = property_schema[_INPUT_DEPRECATION]
+    if not isinstance(annotation, Mapping):
+        yield (), f"{_INPUT_DEPRECATION} must be an object."
+        return
+    for field_name, value in annotation.items():
+        match field_name:
+            case "message":
+                if not isinstance(value, str) or not value.strip():
+                    yield (field_name,), "message must be a nonempty string containing text."
+            case "replacement":
+                if not isinstance(value, str) or not _NON_ROOT_JSON_POINTER.fullmatch(value):
+                    yield (field_name,), "replacement must be a non-root RFC 6901 JSON Pointer."
+            case "removalVersion":
+                if not isinstance(value, str) or not re.fullmatch(plugin_version_pattern, value):
+                    yield (field_name,), "removalVersion must use the Plugin metadata.version syntax."
+            case _:
+                yield (field_name,), "Use only message, replacement, and removalVersion."
+
+
 def _validate_typed_document(
     value: object,
     target_path: str,
@@ -1442,11 +1516,15 @@ def _validate_typed_document(
     bundle: ContractBundle,
     document_kind: Literal["schema", "http_mapping", "ui_schema"],
     field_name: str,
+    *,
+    asset_path: str | None = None,
 ) -> None:
     """Validate an inert document source according to its declared contract."""
 
     if document_kind == "schema":
-        _validate_schema_document(value, target_path, diagnostics, field_name)
+        _validate_schema_document(
+            value, target_path, diagnostics, field_name, bundle, asset_path=asset_path
+        )
         return
     if document_kind == "ui_schema":
         if not isinstance(value, Mapping):

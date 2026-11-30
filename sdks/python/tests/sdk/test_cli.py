@@ -626,6 +626,29 @@ def test_validate_reports_compiler_diagnostics_without_a_traceback(tmp_path: Pat
     assert payload["diagnostics"][0]["code"] == "DOCUMENT_UNREADABLE"
 
 
+def test_validate_escapes_schema_paths_in_text_diagnostics(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace = tmp_path / "deprecation-diagnostics"
+    assert main(["init", str(workspace)]) == 0
+    capsys.readouterr()
+    schema_path = workspace / "schemas/request.input.yaml"
+    schema = yaml.safe_load(schema_path.read_text(encoding="utf-8"))
+    field_name = "old\nname\x1b\u2028suffix"
+    schema["properties"][field_name] = {"deprecated": True, "x-syntara-deprecation": {"message": 1}}
+    schema_path.write_text(yaml.safe_dump(schema), encoding="utf-8")
+    arguments = ["validate", str(workspace / "plugin.yaml")]
+
+    assert main(arguments) == 1
+    stderr = capsys.readouterr().err
+    assert len(stderr.splitlines()) == 2
+    assert r"$/properties/old\nname\x1b\u2028suffix/x-syntara-deprecation/message" in stderr
+
+    assert main([*arguments, "--json"]) == 1
+    (diagnostic,) = json.loads(capsys.readouterr().out)["diagnostics"]
+    assert diagnostic["location"]["path"] == f"$/properties/{field_name}/x-syntara-deprecation/message"
+
+
 def _custom_runner_workspace_with_entry_point(tmp_path: Path, capsys, entry_point: str) -> Path:
     workspace = tmp_path / "custom-entry-point"
     assert main(["init", str(workspace), "--runner", "custom-runner"]) == 0

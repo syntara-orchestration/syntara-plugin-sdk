@@ -237,3 +237,29 @@ credentials read during the invocation or whose bounded scan cannot finish;
 the existing drop count includes these records. Hosts retain their screening
 responsibility before persistence/export. See
 [ADR 0016](../.sdlc/adrs/0016-credential-safe-toolbox-logs.md).
+
+## Step input deprecation annotations
+
+An `Action`, `Control`, or `Trigger` can annotate a directly declared property
+under the root `properties` of its `spec.input` JSON Schema with the standard
+Draft 2020-12 `deprecated: true` keyword. The keyword can stand on its own. An
+optional `x-syntara-deprecation` annotation on the same property schema requires
+`deprecated: true` there. This annotation is an object. Its members are
+optional, and it accepts only these members.
+
+- `message` is a string containing at least one non-whitespace character.
+- `replacement` is a non-root [RFC 6901 JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901)
+  in string form, relative to the root of the input payload. SDKs check its
+  syntax without resolving the pointer against the schema or a payload.
+- `removalVersion` is a planned plugin release in the same version syntax as
+  the Plugin's `metadata.version`. SDKs check its syntax without comparing it
+  to the current release.
+
+SDK compilers apply these extension rules to inline and asset schema sources.
+They inspect only the immediate property schemas under the root `properties`.
+Other locations retain ordinary JSON Schema behavior, including nested
+properties and schemas reached through references or composition. Both
+annotations are preserved as part of the compiled input schema and are included
+in its digest and the step and plugin revision IDs. The annotations have no
+effect on validation of input instances. Authors implement any compatibility,
+conflict handling, or eventual removal through their schema and step behavior.
