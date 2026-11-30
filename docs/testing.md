@@ -208,7 +208,7 @@ the SDK does not redact records emitted by step code. Authors must keep returned
 credentials out of their exception text and log messages on both invocation paths.
 Like the runtime credential scan, `assert_no_secrets` matches exact values
 only, so a passing assertion does not show that a transformed secret is
-absent; see [Credential scan security boundary](credential-scan-boundary.md).
+absent. See [Credential scan security boundary](credential-scan-boundary.md).
 
 Use `secret_sentinel()` to create a synthetic value for a leak assertion. This
 is separate from credential delivery. `ExecutionContext.credential(name).read()`

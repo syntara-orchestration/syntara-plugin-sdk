@@ -6,7 +6,7 @@ runtime applies to step outcomes, failures, and structured logs after
 credential delivery, and the separate display scrubbing `syntara-plugin run`
 applies locally. The operational rules (which bindings a step may request, key
 visibility, exact numeric limits) are in
-[Credential access](runtime-and-oci.md#credential-access); this page is about
+[Credential access](runtime-and-oci.md#credential-access). This page is about
 the security boundary those rules establish.
 
 ## The boundary in one paragraph
@@ -28,8 +28,8 @@ Orchestrator, and their deployment, not by the SDK.
 
 Plugin code runs in-process with access to every credential delivered to its
 invocation. The scan observes only what crosses the invocation boundary on
-the way back; it does not constrain what the code does meanwhile. A Python
-step is not sandboxed by the credential accessor or by the scan; the host (the
+the way back. It does not constrain what the code does meanwhile. A Python
+step is not sandboxed by the credential accessor or by the scan. The host (the
 platform component that invokes the step) must authorize each invocation and
 enforce process isolation.
 
@@ -44,7 +44,7 @@ failure fields, and logs against them:
 
 - **Strings** are matched as exact, case-sensitive substrings over Unicode
   code points. An output string containing a delivered value in full is
-  rejected; a fragment of the value is not. There is no normalization, case
+  rejected. A fragment of the value is not. There is no normalization, case
   folding, or encoding detection.
 - **Numbers and booleans** are matched by canonical JSON value, so `8080` and
   `8080.0` are the same value, and their string forms (`"8080"`, `"true"`,
@@ -61,7 +61,7 @@ failure fields, and logs against them:
   caught like any other value.
 - **Credential document keys** are fingerprinted too, unless the installed
   recipe schema declares them as explicit property names. A declared key such
-  as `token` can appear in output safely; an undeclared key is treated as
+  as `token` can appear in output safely. An undeclared key is treated as
   sensitive. The schema rules (`$ref`, `allOf`, `anyOf`/`oneOf` intersection,
   `patternProperties`) are listed in
   [Credential access](runtime-and-oci.md#credential-access).
@@ -76,9 +76,9 @@ described in
 | --- | --- | --- |
 | Any returned output, success or failure | Result and status message | The invocation fails with `The step returned an invalid response.` |
 | Failure output with a nonzero status code (for example from `StepFailure`) | Also the status code and error result | The invocation fails with `The step returned an invalid response.` |
-| Raised `StepExecutionError` | Message and detail | The message is replaced with `The step did not complete.`; the detail is dropped |
-| Unexpected exception | The traceback carried as failure detail | The detail is dropped; the message is always `The step did not complete.` |
-| Terminal failure on the container path (`ContainerInvocationError`) | Message, provider code, and detail | A leak in the message or provider code fails the invocation with `The step returned an invalid response.`; a leaking detail is dropped |
+| Raised `StepExecutionError` | Message and detail | The message is replaced with `The step did not complete.` and the detail is dropped |
+| Unexpected exception | The traceback carried as failure detail | The detail is dropped and the message is always `The step did not complete.` |
+| Terminal failure on the container path (`ContainerInvocationError`) | Message, provider code, and detail | A leak in the message or provider code fails the invocation with `The step returned an invalid response.` and a leaking detail is dropped |
 | Structured Toolbox log records | Severity, message, event name, and attribute keys and values | The whole record is dropped, never sanitized |
 
 The fixed success status code `0` is not scanned.
@@ -88,11 +88,11 @@ The fixed success status code `0` is not scanned.
 None of the following transformations are detected, because matching is
 exact and value-based:
 
-- changing the case of a value;
-- encoding it, for example base64 or hex;
-- splitting it across fields, or returning only a fragment;
-- hashing it;
-- any other reversible or irreversible transformation.
+- changing the case of a value
+- encoding it, for example base64 or hex
+- splitting it across fields, or returning only a fragment
+- hashing it
+- any other reversible or irreversible transformation
 
 The SDK implements no common-encoding heuristics, and such heuristics would
 not be a complete solution: an adversarial step can always pick a
@@ -136,7 +136,7 @@ What happens next depends on what was being scanned:
   (`Credential safety scan exceeded its configured limits; reduce credential document size or step output complexity.`)
   instead of delivering output the SDK could not verify.
 - **Log screening** drops the affected records instead of delivering them,
-  and counts them as dropped. Log screening is best effort; it never changes
+  and counts them as dropped. Log screening is best effort: it never changes
   the step's result.
 
 A limit report is distinct from a detected leak: it means "could not verify",
@@ -145,8 +145,8 @@ not "found a leak".
 ## Where the scan runs, and how it differs from local display scrubbing
 
 Result scanning, failure sanitization, and structured-log screening run
-inside the SDK runtime on both the direct and the container invocation path;
-their operational rules are in
+inside the SDK runtime on both the direct and the container invocation path.
+Their operational rules are in
 [Credential access](runtime-and-oci.md#credential-access) and
 [ADR 0016](../.sdlc/adrs/0016-credential-safe-toolbox-logs.md).
 
@@ -165,7 +165,7 @@ In practice, a value you see masked in `syntara-plugin run` output can still
 pass the credential scan and reach production. If the demonstration's token
 were supplied with `--credential`, the CLI's case-insensitive scrub would mask
 the uppercased value the `upper` mode returns, yet the credential scan accepts
-it. Masking changes what the CLI prints; it never rejects an invocation.
+it. Masking changes what the CLI prints and never rejects an invocation.
 
 ## Platform-owned controls
 
@@ -175,7 +175,7 @@ of separate controls the SDK does not provide:
 
 - **Workload image approval.** Which images may run at all: digest-pinned
   workload images, registry allow-lists, and signature or attestation policy.
-  The SDK publishes and verifies artifacts; admitting them is the platform's
+  The SDK publishes and verifies artifacts. Admitting them is the platform's
   decision.
 - **Least-privilege credential delivery.** The SDK lets a step read only the
   credentials its integration declares, and only until the invocation ends.
@@ -184,12 +184,12 @@ of separate controls the SDK does not provide:
   credential authority.
 - **Network controls.** Plugin code runs with the network access of its
   process or container. Restricting which hosts the workload can reach is the
-  deployment's responsibility; this is the control that addresses values sent
+  deployment's responsibility. This is the control that addresses values sent
   to a network peer, which the scan cannot see.
 - **Output access policy.** Who may read invocation results, and what the
   platform does with captured records before persisting or exporting them.
   The Execution Plane and Automation Orchestrator must screen captured
-  records themselves; SDK-side filtering does not replace those controls.
+  records themselves. SDK-side filtering does not replace those controls.
 
 ## What authors must do
 
@@ -198,7 +198,7 @@ outputs, failure messages and details, exception text, and log messages on
 both invocation paths, and prefer returning opaque references to external
 resources over any value derived from a credential. The authoring rules are in
 the [authoring guide](authoring-guide.md), and the testing harness's
-`assert_no_secrets` checks the same exact-value boundary in tests; see
+`assert_no_secrets` checks the same exact-value boundary in tests. See
 [Testing credentials](testing.md#testing-credentials).
 
 ## A runnable demonstration
@@ -232,7 +232,7 @@ from syntara_plugin.testing import (
 
 TOKEN_RECIPE = "demo.tracker.token"
 BULK_RECIPE = "demo.tracker.bulk"
-TOKEN = "demo-fake-token-4f9c2b7e"  # synthetic value; never a real credential
+TOKEN = "demo-fake-token-4f9c2b7e"  # synthetic value, never a real credential
 
 
 class EchoInput(BaseModel):
@@ -278,7 +278,7 @@ class EchoTokenStep(ActionStep[EchoInput, EchoOutput]):
 ```
 
 The plugin manifests declare the action, its integration, and the two
-credential recipes it may read; everything except the two `CredentialRecipe`
+credential recipes it may read. Everything except the two `CredentialRecipe`
 documents is minimum boilerplate. The second recipe exists to exceed the
 256-fingerprint limit on purpose:
 

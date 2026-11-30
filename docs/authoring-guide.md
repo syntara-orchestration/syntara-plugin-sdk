@@ -411,10 +411,10 @@ such a schema too, so a hand-authored manifest cannot reintroduce the bug.
 > [`IntegrationType`](plugin-language.md#kind-integrationtype) and its
 > [`CredentialRecipe`](plugin-language.md#kind-credentialrecipe), and
 > `syntara-plugin run --credential` delivers one of those locally through the
-> same invocation callback used in production; see
+> same invocation callback used in production. See
 > [Supplying credentials](running-locally.md#supplying-credentials). A step
 > type reads a delivered credential through the invocation-scoped
-> `context.credential(name).read()` accessor; see
+> `context.credential(name).read()` accessor. See
 > [credential access](runtime-and-oci.md#credential-access). Do not copy the
 > example's `api_token` input for real credentials. What the SDK's
 > credential scan does and does not prevent is stated in the
