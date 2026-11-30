@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
+import socket
 import time
+from threading import Barrier
 from typing import Any
 
 import pytest
@@ -36,6 +39,16 @@ from syntara_plugin.testing.payloads import (
 class CrashingStep(ReferenceControlStep):
     def run(self, inputs: Any, context: Any) -> Any:
         raise RuntimeError("the business logic crashed")
+
+
+class SynchronizedStep(ReferenceControlStep):
+    def __init__(self, barrier: Barrier) -> None:
+        super().__init__()
+        self._barrier = barrier
+
+    def run(self, inputs: Any, context: Any) -> Any:
+        self._barrier.wait(timeout=15)
+        return super().run(inputs, context)
 
 
 class TerminalFailureStep(ReferenceControlStep):
@@ -511,3 +524,256 @@ def test_invalid_timeout_values_are_rejected_with_guidance() -> None:
         invoke_step_in_container(
             step, {"title": "x"}, context=context, timeout_seconds=100_000
         )
+
+
+_requires_unix_socket = pytest.mark.skipif(
+    os.name != "posix" or not hasattr(socket, "AF_UNIX"),
+    reason="the container test helper requires Unix socket support",
+)
+
+
+@_requires_unix_socket
+def test_private_unix_endpoint_is_unique_and_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent real RPCs use separate owner-only directories."""
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from stat import S_IMODE
+
+    from syntara_plugin.testing import invocation
+
+    addresses: list[str] = []
+    executors: list[Any] = []
+    original_server = invocation.grpc.server
+    barrier = Barrier(2)
+
+    def record_server(*args: Any, **kwargs: Any) -> Any:
+        executors.append(args[0])
+        server = original_server(*args, **kwargs)
+        original_bind = server.add_insecure_port
+
+        def bind(address: str) -> int:
+            assert address.startswith("unix:/")
+            path = Path(address.removeprefix("unix:"))
+            assert S_IMODE(path.parent.stat().st_mode) == 0o700
+            assert len(os.fsencode(path)) <= 103
+            addresses.append(address)
+            return original_bind(address)
+
+        monkeypatch.setattr(server, "add_insecure_port", bind)
+        return server
+
+    monkeypatch.setattr(invocation.grpc, "server", record_server)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = {
+            title: pool.submit(invoke_step_in_container, SynchronizedStep(barrier), {"title": title})
+            for title in ("first", "second")
+        }
+        for title, future in futures.items():
+            outcome = future.result(timeout=30)
+            assert outcome.ok
+            assert outcome.output == {"summary": f"processed {title}", "priority": "low"}
+    assert len(set(addresses)) == 2
+    assert all(not Path(address.removeprefix("unix:")).parent.exists() for address in addresses)
+    assert all(executor._shutdown for executor in executors)
+    assert all(not thread.is_alive() for executor in executors for thread in executor._threads)
+
+
+@_requires_unix_socket
+@pytest.mark.parametrize("failure", ["register", "zero", "bind", "unexpected", "start", "channel"])
+def test_setup_failure_releases_resources(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from pathlib import Path
+    from threading import Event
+    from types import SimpleNamespace
+
+    from syntara_plugin.testing import invocation
+
+    events: list[str] = []
+    directories: list[Path] = []
+    real_mkdtemp = invocation.tempfile.mkdtemp
+
+    def mkdtemp(*args: Any, **kwargs: Any) -> str:
+        directory = real_mkdtemp(*args, **kwargs)
+        directories.append(Path(directory))
+        return directory
+
+    class Server:
+        def add_insecure_port(self, address: str) -> int:
+            events.append("bind")
+            if failure == "zero":
+                return 0
+            if failure == "bind":
+                raise RuntimeError("bind failed")
+            if failure == "unexpected":
+                raise OSError("unexpected bind failure")
+            return 1
+
+        def start(self) -> None:
+            events.append("start")
+            if failure == "start":
+                raise RuntimeError("start failed")
+
+        def stop(self, grace: Any) -> Any:
+            events.append("stop")
+            done = Event()
+            done.set()
+            return done
+
+    def register(*args: Any, **kwargs: Any) -> Any:
+        events.append("register")
+        if failure == "register":
+            raise RuntimeError("register failed")
+        return SimpleNamespace(shutdown=lambda: events.append("shutdown"))
+
+    def fail_channel(address: str) -> Any:
+        raise RuntimeError("channel failed")
+
+    monkeypatch.setattr(invocation.tempfile, "mkdtemp", mkdtemp)
+    monkeypatch.setattr(invocation.grpc, "server", lambda *args, **kwargs: Server())
+    monkeypatch.setattr(invocation, "add_container_runtime_service", register)
+    monkeypatch.setattr(invocation.grpc, "insecure_channel", fail_channel)
+    monkeypatch.setattr(invocation, "_close_toolbox", lambda toolbox: events.append("toolbox"))
+    with pytest.raises((RuntimeError, OSError, invocation.HarnessUsageError)):
+        invoke_step_in_container(ReferenceControlStep(), {"title": "test"})
+    assert events[-2:] == ["stop", "toolbox"]
+    assert ("shutdown" in events) is (failure != "register")
+    if "shutdown" in events:
+        assert events.index("shutdown") < events.index("stop")
+    assert len(directories) == 1
+    assert not directories[0].exists()
+
+
+@_requires_unix_socket
+def test_interrupted_stream_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from syntara_plugin.testing import invocation
+
+    closed: list[bool] = []
+
+    class BrokenRecords:
+        def __iter__(self) -> Any:
+            raise KeyboardInterrupt
+
+    class Batch:
+        records = BrokenRecords()
+        dropped_count = 0
+
+    def interrupted_stream(*args: Any, **kwargs: Any) -> Any:
+        try:
+            yield Batch()
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(invocation, "ContainerLogBatch", Batch)
+    monkeypatch.setattr(invocation.ContainerClient, "stream", interrupted_stream)
+    with pytest.raises(KeyboardInterrupt):
+        invoke_step_in_container(ReferenceControlStep(), {"title": "test"})
+    assert closed == [True]
+
+
+def test_missing_unix_socket_support_fails_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from syntara_plugin.testing import invocation
+
+    monkeypatch.setattr(invocation, "os", SimpleNamespace(name="posix"))
+    monkeypatch.delattr(invocation.socket, "AF_UNIX", raising=False)
+    with pytest.raises(invocation.HarnessUsageError, match="Unix"):
+        invoke_step_in_container(ReferenceControlStep(), {"title": "test"})
+
+
+def test_non_posix_platform_fails_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from syntara_plugin.testing import invocation
+
+    monkeypatch.setattr(invocation, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(invocation.socket, "AF_UNIX", 1, raising=False)
+    with pytest.raises(invocation.HarnessUsageError, match="Unix"):
+        invoke_step_in_container(ReferenceControlStep(), {"title": "test"})
+
+
+@_requires_unix_socket
+def test_overlong_socket_path_fails_before_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
+
+    from syntara_plugin.testing import invocation
+
+    paths: list[Path] = []
+    real_mkdtemp = invocation.tempfile.mkdtemp
+
+    def long_mkdtemp(*args: Any, **kwargs: Any) -> str:
+        path = real_mkdtemp(prefix="s" * 100, dir="/tmp")
+        paths.append(Path(path))
+        return path
+
+    monkeypatch.setattr(invocation.tempfile, "mkdtemp", long_mkdtemp)
+    with pytest.raises(invocation.HarnessUsageError, match="socket path"):
+        invoke_step_in_container(ReferenceControlStep(), {"title": "test"})
+    assert len(paths) == 1
+    assert not paths[0].exists()
+
+
+@_requires_unix_socket
+@pytest.mark.parametrize("failure", ["channel", "shutdown"])
+def test_cleanup_continues_when_a_cleanup_callback_raises(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from pathlib import Path
+    from threading import Event
+    from types import SimpleNamespace
+
+    from syntara_plugin.testing import invocation
+
+    paths: list[Path] = []
+    events: list[str] = []
+    real_mkdtemp = invocation.tempfile.mkdtemp
+
+    def mkdtemp(*args: Any, **kwargs: Any) -> str:
+        directory = real_mkdtemp(*args, **kwargs)
+        paths.append(Path(directory))
+        return directory
+
+    class Server:
+        def add_insecure_port(self, address: str) -> int:
+            return 1
+
+        def start(self) -> None:
+            pass
+
+        def stop(self, grace: Any) -> Any:
+            events.append("stop")
+            done = Event()
+            done.set()
+            return done
+
+    def shutdown() -> None:
+        events.append("shutdown")
+        if failure == "shutdown":
+            raise RuntimeError("shutdown failed")
+
+    def close_channel() -> None:
+        events.append("channel")
+        if failure == "channel":
+            raise RuntimeError("channel failed")
+
+    def stream(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("stream failed")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(invocation.tempfile, "mkdtemp", mkdtemp)
+    monkeypatch.setattr(invocation.grpc, "server", lambda *args, **kwargs: Server())
+    monkeypatch.setattr(
+        invocation, "add_container_runtime_service",
+        lambda *args, **kwargs: SimpleNamespace(shutdown=shutdown),
+    )
+    monkeypatch.setattr(
+        invocation.grpc, "insecure_channel", lambda address: SimpleNamespace(close=close_channel)
+    )
+    monkeypatch.setattr(invocation, "ContainerClient", lambda channel: SimpleNamespace(stream=stream))
+    monkeypatch.setattr(invocation, "_close_toolbox", lambda toolbox: events.append("toolbox"))
+    with pytest.raises(RuntimeError, match=f"{failure} failed"):
+        invoke_step_in_container(ReferenceControlStep(), {"title": "test"})
+    assert events == ["channel", "shutdown", "stop", "toolbox"]
+    assert len(paths) == 1
+    assert not paths[0].exists()
