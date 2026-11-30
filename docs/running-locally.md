@@ -366,9 +366,11 @@ rootful ones). No other local identity can read the server key through its
 bind mount. That group mapping is only defined where the engine sees the
 host's uid and gid semantics, so engines behind a VM boundary (Docker
 Desktop, podman machine on macOS) present bind mounts with ownership the
-grant cannot match; the managed run refuses on those hosts instead of
-shipping a key the runtime cannot read. The restricted delivery is verified
-on Linux rootless Podman; the rootful group id is chosen by the same code
+grant cannot match, and a rootful docker remapped through user namespaces
+(userns-remap) translates the granted group into a subordinate range; the
+managed run refuses both instead of shipping a key the runtime cannot
+read. The restricted delivery is verified on Linux rootless Podman; the
+rootful group id is chosen by the same code
 path and covered by the managed run's tests. On any other host, use the
 self-managed `--address` path below.
 The managed path never builds or pulls images: a missing image is an error

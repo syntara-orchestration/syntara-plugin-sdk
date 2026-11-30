@@ -15,7 +15,7 @@ import grpc
 import pytest
 import yaml
 from syntara_plugin.runtime import ContainerClient, ContainerInvocation
-from syntara_plugin.sdk.container_engine import ContainerEngine, _engine_is_rootless
+from syntara_plugin.sdk.container_engine import ContainerEngine, _engine_server_key_group
 
 pytestmark = [
     pytest.mark.integration,
@@ -60,9 +60,10 @@ def test_ubi_python_image_serves_existing_step_plugin_over_grpc(tmp_path: Path) 
 
     # The restricted key delivery, mirroring the managed run: gid 0 under
     # rootless engines (the primary group appears as container gid 0), the
-    # primary gid under rootful engines.
+    # primary gid under rootful engines that keep the host's group ids; a
+    # remapped rootful engine is refused by the managed run.
     engine = ContainerEngine("podman")
-    container_group = "0" if _engine_is_rootless(engine) else str(os.getgid())
+    container_group = _engine_server_key_group(engine)
     subprocess.run(
         [
             "podman",

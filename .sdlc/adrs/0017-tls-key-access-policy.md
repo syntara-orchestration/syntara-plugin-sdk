@@ -22,8 +22,12 @@ owner-only (0600) and never mounted; the server key is 0640 in the invoking
 user's primary group; certificates stay 0644. The managed run grants the
 container exactly that group's container-side id as a supplemental group:
 gid 0 under rootless engines, which present the primary group as gid 0, and
-the primary gid under rootful engines, which map group ids unchanged. The
-mode is selected by asking the engine (`podman info`, `docker info`)
+the primary gid under rootful engines, which map group ids unchanged. A
+rootful engine remapped through user namespaces (docker userns-remap)
+translates container group ids into subordinate ranges, so no host group id
+reaches the container; the run detects the remap through the engine's
+reported security options and fails fast with remediation. The mode is
+selected by asking the engine (`podman info`, `docker info`)
 whether it runs rootless, because an unmapped group id makes the engine
 refuse to start the container at all. The flag applies to whatever user the
 selected image declares, so no runtime-identity resolution is needed. When
@@ -47,8 +51,9 @@ and none are invented. mTLS remains mandatory for TCP listeners.
 
 This is a deployment-policy change: key mounts that previously relied on a
 world-readable mode can now be refused at startup, and an engine that
-cannot report its rootless mode fails the managed run fast instead of
-starting a container that cannot read its key. The restricted delivery is
+cannot report its rootless mode, or that remaps container ids through user
+namespaces, fails the managed run fast instead of starting a container
+that cannot read its key. The restricted delivery is
 verified on Linux rootless Podman; the rootful group id is chosen by the
 same code path and covered by unit tests. Hosts whose engines run behind a
 VM boundary (Docker Desktop, podman machine on macOS) present bind mounts

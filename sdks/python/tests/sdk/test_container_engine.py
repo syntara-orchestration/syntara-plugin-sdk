@@ -653,10 +653,11 @@ def test_published_runtime_grants_the_container_only_a_restricted_group(
     """The managed run delivers the server key through one supplemental group.
 
     Rootless engines present the invoking user's primary group as container
-    gid 0; rootful engines map group ids unchanged. An unmapped id would
-    make the engine refuse to start the container at all, so exactly one id
-    is granted per mode. The flag applies to whatever user the selected
-    image declares, so no runtime-identity resolution is needed.
+    gid 0; rootful engines that keep the host's group semantics map it
+    unchanged, and a remapped rootful engine is refused before the run. An
+    unmapped id would make the engine refuse to start the container at all,
+    so exactly one id is granted per mode. The flag applies to whatever user
+    the selected image declares, so no runtime-identity resolution is needed.
     """
 
     material = _fake_material()
@@ -668,11 +669,11 @@ def test_published_runtime_grants_the_container_only_a_restricted_group(
 
     monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
 
-    for rootless, expected in ((True, {"0"}), (False, {str(os.getgid())})):
+    for group, expected in (("0", {"0"}), (str(os.getgid()), {str(os.getgid())})):
         monkeypatch.setattr(
             container_engine,
-            "_engine_is_rootless",
-            lambda engine, rootless=rootless: rootless,
+            "_engine_server_key_group",
+            lambda engine, group=group: group,
         )
         for command_name in ("podman", "docker"):
             commands.clear()
@@ -685,18 +686,54 @@ def test_published_runtime_grants_the_container_only_a_restricted_group(
                 for index, argument in enumerate(run_command)
                 if argument == "--group-add"
             }
-            assert granted == expected, (command_name, rootless, sorted(granted))
+            assert granted == expected, (command_name, group, sorted(granted))
+
+
+def test_published_runtime_refuses_a_remapped_rootful_engine(monkeypatch) -> None:
+    """A rootful docker remapped through user namespaces gets no key.
+
+    The remapping translates container group ids into subordinate ranges, so
+    the granted host group never reaches the container and its runtime could
+    not read the 0640 server key: the run fails fast with the remediation
+    instead of starting a container that dies at startup.
+    """
+
+    material = _fake_material()
+    commands: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        commands.append(list(command))
+        if command[1] == "info":
+            return SimpleNamespace(
+                returncode=0,
+                stdout="[name=seccomp,profile=builtin name=userns]\n",
+                stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
+
+    monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+
+    with pytest.raises(RunExecutionError) as raised:
+        container_engine._published_runtime(
+            container_engine.ContainerEngine("docker"), "some-image", "a-name", material
+        )
+
+    assert "user namespaces" in raised.value.message
+    assert "userns-remap" in raised.value.message
+    assert not any(command[1] == "run" for command in commands), (
+        "the container must not start when the engine remaps group ids"
+    )
 
 
 @pytest.mark.parametrize(
     ("answers", "expected"),
     [
-        ({"podman": "true\n", "docker": "[name=seccomp,profile=builtin name=rootless]\n"}, True),
-        ({"podman": "false\n", "docker": "[name=seccomp,profile=builtin]\n"}, False),
+        ({"podman": "true\n", "docker": "[name=seccomp,profile=builtin name=rootless]\n"}, "0"),
+        ({"podman": "false\n", "docker": "[name=seccomp,profile=builtin]\n"}, str(os.getgid())),
     ],
 )
-def test_rootless_detection_reads_the_engine_answer(
-    monkeypatch, answers: dict[str, str], expected: bool
+def test_server_key_group_reads_the_engine_answer(
+    monkeypatch, answers: dict[str, str], expected: str
 ) -> None:
     """Podman answers a boolean; docker names rootless among its options."""
 
@@ -707,16 +744,16 @@ def test_rootless_detection_reads_the_engine_answer(
 
     monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
     assert (
-        container_engine._engine_is_rootless(container_engine.ContainerEngine("podman"))
-        is expected
+        container_engine._engine_server_key_group(container_engine.ContainerEngine("podman"))
+        == expected
     )
     assert (
-        container_engine._engine_is_rootless(container_engine.ContainerEngine("docker"))
-        is expected
+        container_engine._engine_server_key_group(container_engine.ContainerEngine("docker"))
+        == expected
     )
 
 
-def test_rootless_detection_fails_fast_when_the_engine_cannot_answer(monkeypatch) -> None:
+def test_server_key_group_fails_fast_when_the_engine_cannot_answer(monkeypatch) -> None:
     """A stumped engine is an error with guidance, never a guessed mapping."""
 
     monkeypatch.setattr(
@@ -727,7 +764,7 @@ def test_rootless_detection_fails_fast_when_the_engine_cannot_answer(monkeypatch
         ),
     )
     with pytest.raises(RunExecutionError) as raised:
-        container_engine._engine_is_rootless(container_engine.ContainerEngine("podman"))
+        container_engine._engine_server_key_group(container_engine.ContainerEngine("podman"))
 
     assert "could not determine whether podman runs rootless" in raised.value.message
 

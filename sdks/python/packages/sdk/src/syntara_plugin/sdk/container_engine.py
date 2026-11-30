@@ -415,9 +415,11 @@ def managed_runtime(
     primary group, a mapping that is only defined where the engine sees the
     host's uid and gid semantics directly. Engines behind a VM boundary
     (Docker Desktop, podman machine on macOS) present bind mounts with their
-    own ownership, which no host-side group grant can match, so the managed
-    path requires a Linux container engine and refuses elsewhere instead of
-    shipping a key the runtime cannot read.
+    own ownership, and a rootful engine remapped through user namespaces
+    (docker userns-remap) translates group ids into subordinate ranges; no
+    host-side group grant can match either, so the managed path requires a
+    Linux container engine, refuses remapped rootful engines, and refuses
+    non-Linux hosts instead of shipping a key the runtime cannot read.
 
     The container is started without ``--rm`` and removed only after the
     block, so a container that exits early keeps its exit status and log
@@ -494,15 +496,16 @@ def managed_runtime(
                 _remove_probe_network(engine, name)
 
 
-def _engine_is_rootless(engine: ContainerEngine) -> bool:
-    """Whether the engine runs its containers inside a user namespace.
+def _engine_server_key_group(engine: ContainerEngine) -> str:
+    """The container-side group id that receives the restricted server key.
 
     Rootless engines present the invoking user's primary group as container
-    gid 0; rootful engines map group ids unchanged. The restricted
-    server-key delivery needs exactly that container-side group id, and an
-    unmapped id makes the engine refuse to start the container at all, so
-    the question cannot be guessed. Fails with guidance when the engine
-    cannot answer.
+    gid 0; rootful engines that keep the host's group semantics map it
+    unchanged. A rootful engine remapped through user namespaces (docker
+    userns-remap) translates container group ids into subordinate ranges, so
+    no host group id reaches the container and the run fails fast with
+    remediation instead of delivering a key the runtime cannot read. Fails
+    with guidance when the engine cannot answer.
     """
 
     if engine.command == "podman":
@@ -530,8 +533,25 @@ def _engine_is_rootless(engine: ContainerEngine) -> bool:
             next_steps=("check the engine error above and rerun", _SELF_MANAGED_NEXT_STEP),
         )
     if engine.command == "podman":
-        return completed.stdout.strip().lower() == "true"
-    return "rootless" in completed.stdout.lower()
+        rootless = completed.stdout.strip().lower() == "true"
+    else:
+        options = completed.stdout.lower()
+        rootless = "rootless" in options
+        if not rootless and "userns" in options:
+            raise RunExecutionError(
+                f"{engine.command} remaps container ids through user namespaces (userns-remap)",
+                detail=(
+                    "the restricted TLS key delivery grants the invoking user's"
+                    " primary group, which the remapping translates into a"
+                    " subordinate range the container never sees",
+                ),
+                next_steps=(
+                    f"restart the {engine.command} daemon without userns-remap"
+                    " or use an engine that keeps the host's group ids",
+                    _SELF_MANAGED_NEXT_STEP,
+                ),
+            )
+    return "0" if rootless else str(os.getgid())
 
 
 def _published_runtime(
@@ -551,6 +571,10 @@ def _published_runtime(
     supplemental group, which is how the group-readable server key reaches
     the workload without a world-readable mode.
     """
+    # The group grant is resolved before anything runs: an engine that
+    # remaps container ids (userns-remap) cannot receive the restricted
+    # server key, and the run must fail before a container starts.
+    server_key_group = _engine_server_key_group(engine)
     use_podman_machine_tunnel = (
         probe_only and engine.command == "podman" and sys.platform == "darwin"
     )
@@ -575,11 +599,13 @@ def _published_runtime(
                 # Restricted server-key delivery: the server key is 0640 in
                 # the invoking user's primary group, and the run grants the
                 # container exactly that group's container-side id. Rootless
-                # engines present it as gid 0; rootful engines map group ids
-                # unchanged. The flag applies to whatever user the selected
+                # engines present it as gid 0; rootful engines that keep the
+                # host's group semantics map it unchanged, and a rootful
+                # engine remapped through user namespaces is refused before
+                # this point. The flag applies to whatever user the selected
                 # image declares, so no runtime-identity resolution is needed.
                 "--group-add",
-                "0" if _engine_is_rootless(engine) else str(os.getgid()),
+                server_key_group,
                 *(
                     []
                     if use_podman_machine_tunnel
