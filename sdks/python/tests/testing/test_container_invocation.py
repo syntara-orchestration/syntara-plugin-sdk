@@ -6,6 +6,7 @@ import logging
 import os
 import socket
 import time
+from threading import Barrier
 from typing import Any
 
 import pytest
@@ -38,6 +39,16 @@ from syntara_plugin.testing.payloads import (
 class CrashingStep(ReferenceControlStep):
     def run(self, inputs: Any, context: Any) -> Any:
         raise RuntimeError("the business logic crashed")
+
+
+class SynchronizedStep(ReferenceControlStep):
+    def __init__(self, barrier: Barrier) -> None:
+        super().__init__()
+        self._barrier = barrier
+
+    def run(self, inputs: Any, context: Any) -> Any:
+        self._barrier.wait(timeout=15)
+        return super().run(inputs, context)
 
 
 class TerminalFailureStep(ReferenceControlStep):
@@ -523,7 +534,8 @@ _requires_unix_socket = pytest.mark.skipif(
 
 @_requires_unix_socket
 def test_private_unix_endpoint_is_unique_and_removed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A real RPC uses an owner-only directory created for each invocation."""
+    """Concurrent real RPCs use separate owner-only directories."""
+    from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
     from stat import S_IMODE
 
@@ -532,6 +544,7 @@ def test_private_unix_endpoint_is_unique_and_removed(monkeypatch: pytest.MonkeyP
     addresses: list[str] = []
     executors: list[Any] = []
     original_server = invocation.grpc.server
+    barrier = Barrier(2)
 
     def record_server(*args: Any, **kwargs: Any) -> Any:
         executors.append(args[0])
@@ -550,8 +563,15 @@ def test_private_unix_endpoint_is_unique_and_removed(monkeypatch: pytest.MonkeyP
         return server
 
     monkeypatch.setattr(invocation.grpc, "server", record_server)
-    for title in ("first", "second"):
-        assert invoke_step_in_container(ReferenceControlStep(), {"title": title}).ok
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = {
+            title: pool.submit(invoke_step_in_container, SynchronizedStep(barrier), {"title": title})
+            for title in ("first", "second")
+        }
+        for title, future in futures.items():
+            outcome = future.result(timeout=30)
+            assert outcome.ok
+            assert outcome.output == {"summary": f"processed {title}", "priority": "low"}
     assert len(set(addresses)) == 2
     assert all(not Path(address.removeprefix("unix:")).parent.exists() for address in addresses)
     assert all(executor._shutdown for executor in executors)
