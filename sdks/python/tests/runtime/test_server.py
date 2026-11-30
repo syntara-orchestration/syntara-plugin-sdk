@@ -1576,17 +1576,21 @@ def test_private_key_access_rejects_needlessly_world_readable_keys(
         check_private_key_access(key)
 
 
-def test_private_key_access_accepts_secret_bind_mounts(
+def test_private_key_access_accepts_bind_mounted_keys_behind_restricted_traversal(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """A bind-mounted key file is delivered in place of the tree beneath it.
+    """A bind-mounted key still needs a restriction others cannot cross.
 
-    An unprivileged test cannot create one, so the process identity is
-    faked to a uid and gid that match neither the owner nor the group, and
-    the key file itself is faked as the mount point a secret bind creates.
+    An unprivileged test cannot create one, so the key file is faked as
+    the mount point a secret bind creates, behind a delivered directory
+    that withholds traverse from identities outside this process's owner
+    and group.
     """
 
-    key = tmp_path / "bound.key"
+    directory = tmp_path / "delivered"
+    directory.mkdir()
+    directory.chmod(0o750)
+    key = directory / "server.key"
     key.write_text("key", encoding="utf-8")
     key.chmod(0o644)
     monkeypatch.setattr(os, "geteuid", lambda: 65534)
@@ -1595,6 +1599,38 @@ def test_private_key_access_accepts_secret_bind_mounts(
     monkeypatch.setattr(os.path, "ismount", lambda target: Path(target) == key)
 
     check_private_key_access(key)
+
+
+def test_private_key_access_rejects_bind_mounted_keys_beneath_public_directories(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A bind-mounted key file is not itself a verified restriction.
+
+    The mounted key stays readable by every identity that can traverse the
+    publicly readable directories around it, so the mount must not bypass
+    the access verification. This mirrors the review's reproduction: a
+    world-readable file, mocked file-mount detection, publicly traversable
+    ancestors, and an identity that is neither the owner nor the group.
+    """
+
+    directory = tmp_path / "public"
+    directory.mkdir()
+    directory.chmod(0o755)
+    key = directory / "server.key"
+    key.write_text("key", encoding="utf-8")
+    key.chmod(0o644)
+    monkeypatch.setattr(os, "geteuid", lambda: 65534)
+    monkeypatch.setattr(os, "getegid", lambda: 65534)
+    monkeypatch.setattr(os, "getgroups", lambda: [65534])
+    # The key is the mount a secret bind creates, and the directory stands
+    # for the publicly traversable tree around it: the walk must stop at
+    # the mount root instead of climbing into the private temporary tree.
+    monkeypatch.setattr(
+        os.path, "ismount", lambda target: Path(target) in (key, directory)
+    )
+
+    with pytest.raises(RuntimeServerError, match="world-readable"):
+        check_private_key_access(key)
 
 
 def test_private_key_access_accepts_traversal_restricted_delivery(

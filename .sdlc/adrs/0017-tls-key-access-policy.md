@@ -43,10 +43,10 @@ verifies the process can actually read the key, accepts every documented
 restricted arrangement, and refuses a world-readable key when a restricted
 arrangement already works for the process or when no verified restriction
 contains its other-read exposure. Other-read is accepted only behind a
-verified restriction: the key file itself is the mount point, as a secret
-bind delivers it, or an ancestor directory withholds traverse from other
-identities. A mount boundary alone, a filesystem root included, is not a
-restriction. Diagnostics name paths, modes, and owners, never key contents.
+verified restriction: an ancestor directory withholds traverse from other
+identities. Neither a mount boundary, a filesystem root included, nor a
+bind-mounted key file is a restriction on its own. Diagnostics name paths,
+modes, and owners, never key contents.
 
 The supported transport floor is TLS 1.2 as implemented by the grpcio
 bundled BoringSSL; its Python API exposes no version or cipher overrides,

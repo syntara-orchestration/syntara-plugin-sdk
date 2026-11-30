@@ -1180,16 +1180,18 @@ def check_private_key_access(path: Path) -> None:
     Every restricted arrangement the transport policy documents is accepted:
     an owner-only key, a group-readable key for a group this process belongs
     to, and an other-read layout whose exposure a verified restriction
-    contains: the key file itself is the mount point, so a secret bind
-    delivered it in place of the tree beneath it, or an ancestor directory
-    withholds traverse from other identities, so no other local identity can
-    reach the file to read it. A world-readable key is refused when a
-    restricted arrangement already works for this process and when no
-    verified restriction contains its other-read exposure, because the
-    broader mode grants read access to every local identity for no benefit.
-    Symlinks are resolved, so a mounted secret that links to its real file
-    is inspected at the target. Diagnostics name paths, modes, and owners,
-    never key contents. Raises :class:`RuntimeServerError` on every refusal.
+    contains: an ancestor directory withholds traverse from other
+    identities, so no other local identity can reach the file to read it.
+    The key being a mount does not verify anything by itself, because a
+    bind-mounted world-readable key beneath publicly traversable
+    directories stays readable by every identity that can reach it. A
+    world-readable key is refused when a restricted arrangement already
+    works for this process and when no verified restriction contains its
+    other-read exposure, because the broader mode grants read access to
+    every local identity for no benefit. Symlinks are resolved, so a
+    mounted secret that links to its real file is inspected at the target.
+    Diagnostics name paths, modes, and owners, never key contents. Raises
+    :class:`RuntimeServerError` on every refusal.
     """
 
     try:
@@ -1237,35 +1239,16 @@ def check_private_key_access(path: Path) -> None:
             "  restrict the key to its owner (chmod 0600) or to the runtime "
             "group (chmod 0640 with that group)"
         )
-    if not _verified_restricted_delivery(path, resolved):
+    if not _traversal_is_restricted(resolved):
         raise RuntimeServerError(
             "the TLS private key is world-readable without a verified restriction\n"
             f"  key path: {_diagnostic_path_text(path)}\n"
             f"  resolved: {_diagnostic_path_text(resolved)}\n"
             f"  mode: {mode:04o}, owner {status.st_uid}, group {status.st_gid}\n"
             "  restrict the key to its owner (chmod 0600) or to the runtime "
-            "group (chmod 0640 with that group), or deliver it where other "
-            "identities cannot reach it: a secret bind for the key file, or "
-            "a directory that withholds traverse from others"
+            "group (chmod 0640 with that group), or place it in a directory "
+            "other identities cannot traverse"
         )
-
-
-def _verified_restricted_delivery(path: Path, resolved: Path) -> bool:
-    """Whether a verifiable restriction contains the key's other-read exposure.
-
-    Two arrangements verify it. The key file itself is the mount point, so a
-    secret bind delivered it in place of the tree beneath it and the mount
-    governs its exposure instead of the surrounding directory modes. Or an
-    ancestor directory withholds traverse from other identities, so
-    identities outside this process's owner and group cannot reach the file
-    to read it. Both the configured path and the symlink-resolved target
-    count as the key file, because a deployment may link to a bind-mounted
-    secret.
-    """
-
-    if os.path.ismount(path) or os.path.ismount(resolved):
-        return True
-    return _traversal_is_restricted(resolved)
 
 
 def _traversal_is_restricted(resolved: Path) -> bool:
@@ -1275,9 +1258,10 @@ def _traversal_is_restricted(resolved: Path) -> bool:
     mount point: above that boundary lies the listener's standard tree,
     which never restricts, and an ordinary file directly beneath any mount
     root, a filesystem root included, must not borrow the mount's boundary
-    as a restriction. A directory that withholds traverse from others,
-    while this process passes through its owner or group, confines the
-    key's other-read exposure to identities the operator chose.
+    as a restriction, nor may a bind-mounted key file. A directory that
+    withholds traverse from others, while this process passes through its
+    owner or group, confines the key's other-read exposure to identities
+    the operator chose.
     """
 
     for directory in resolved.parents:
