@@ -12,6 +12,7 @@ from syntara_plugin.runtime import (
     ContainerClient,
     ContainerInvocation,
     ContainerLogBatch,
+    ContainerProgress,
     ContainerRemoteError,
     ContainerResult,
     FailureCode,
@@ -356,14 +357,14 @@ def test_client_rejects_non_increasing_progress_sequences() -> None:
 
     client = ContainerClient.__new__(ContainerClient)
     client._stub = FakeStub()
-    observed_sequences: list[int] = []
+    events = client.stream(_invocation("github.create-issue.v1"))
+    first_event = next(events)
 
     with pytest.raises(ContainerRemoteError) as raised:
-        for event in client.stream(_invocation("github.create-issue.v1")):
-            if hasattr(event, "sequence"):
-                observed_sequences.append(event.sequence)
+        next(events)
 
-    assert observed_sequences == [3]
+    assert isinstance(first_event, ContainerProgress)
+    assert first_event.sequence == 3
     assert raised.value.source == "protocol"
     assert raised.value.code is FailureCode.ABI_VIOLATION
 

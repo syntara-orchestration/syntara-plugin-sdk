@@ -105,12 +105,16 @@ def test_partial_result_context_method_emits_ordered_snapshots() -> None:
     reporter.close()
     reporter_context.report_partial_result({"job_id": "123"})
     assert len(events) == 2
+    oversized_reporter = _new_partial_result_reporter(
+        "oversized", lambda _event: None
+    )
     with pytest.raises(ValueError, match="16384-byte"):
-        _new_partial_result_reporter("oversized", lambda _event: None)(
-            {"value": "x" * 16_385}
-        )
+        oversized_reporter({"value": "x" * 16_385})
+    too_many_properties_reporter = _new_partial_result_reporter(
+        "too-many", lambda _event: None
+    )
     with pytest.raises(ValueError, match="32-property"):
-        _new_partial_result_reporter("too-many", lambda _event: None)(
+        too_many_properties_reporter(
             {f"key-{index}": index for index in range(33)}
         )
 

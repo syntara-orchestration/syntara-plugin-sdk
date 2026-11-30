@@ -1533,6 +1533,27 @@ def _container_log_batch(
     )
 
 
+@dataclass
+class _ProgressStreamState:
+    """Track ordering and final-marker constraints for one client stream."""
+
+    last_sequence: int = 0
+    saw_last_partial_result: bool = False
+
+    def accept(self, event: ContainerProgress | ContainerResult) -> None:
+        if not isinstance(event, ContainerProgress):
+            return
+        if event.sequence <= self.last_sequence:
+            raise _protocol_error()
+        self.last_sequence = event.sequence
+        partial_result = event.partial_result
+        if partial_result is None:
+            return
+        if self.saw_last_partial_result:
+            raise _protocol_error()
+        self.saw_last_partial_result = partial_result.is_last
+
+
 class ContainerClient:
     """Synchronous client for an Execution Plane adapter or local test harness.
 
@@ -1715,14 +1736,13 @@ class ContainerClient:
         saw_terminal = False
         rpc_failure: ContainerRemoteError | None = None
         call = None
+        progress_state = _ProgressStreamState()
         try:
             call = self._stub.Execute(bridge.requests(), timeout=deadline)
             add_done_callback = getattr(call, "add_callback", None)
             if callable(add_done_callback):
                 add_done_callback(lambda: bridge.close(cancelled=bridge.has_pending))
             saw_log_batch = False
-            saw_last_partial_result = False
-            last_progress_sequence = 0
             for message in call:
                 if message.WhichOneof("message") == "log_batch":
                     log_batch = self._read_log_batch(
@@ -1739,14 +1759,7 @@ class ContainerClient:
                     message, bridge, invocation.invocation_id, saw_terminal
                 )
                 if event is not None:
-                    if isinstance(event, ContainerProgress):
-                        if event.sequence <= last_progress_sequence:
-                            raise _protocol_error()
-                        last_progress_sequence = event.sequence
-                    if isinstance(event, ContainerProgress) and event.partial_result is not None:
-                        if saw_last_partial_result:
-                            raise _protocol_error()
-                        saw_last_partial_result = event.partial_result.is_last
+                    progress_state.accept(event)
                     yield event
         except grpc.RpcError as error:
             rpc_failure = _rpc_error(error)
@@ -1794,7 +1807,8 @@ class ContainerClient:
         if kind != "event":
             raise _protocol_error()
         event = _execution_event_from_stream(message.event, invocation_id, saw_terminal)
-        return event, saw_terminal or isinstance(event, ContainerResult)
+        is_terminal = message.event.WhichOneof("event") in {"result", "failure"}
+        return event, saw_terminal or is_terminal
 
     def cancel(self, invocation_id: str, *, timeout_seconds: float | None = None) -> bool:
         """Request cooperative cancellation for an active step."""
@@ -2012,28 +2026,7 @@ def _progress_from_event(event: container_pb2.ExecutionEvent) -> ContainerProgre
         raise _protocol_error()
     if progress.has_percent and not 0 <= progress.percent <= 100:
         raise _protocol_error()
-    partial_result: ContainerPartialResult | None = None
-    if progress.HasField("partial_result"):
-        if progress.state != "progress":
-            raise _protocol_error()
-        if (
-            not progress.partial_result.data_json
-            or len(progress.partial_result.data_json) > MAX_PARTIAL_RESULT_BYTES
-        ):
-            raise _protocol_error()
-        try:
-            decoded = _decode_json_object(progress.partial_result.data_json, "partial result data")
-            if (
-                len(decoded) > MAX_PARTIAL_RESULT_PROPERTIES
-                or canonical_json_bytes(decoded) != progress.partial_result.data_json
-            ):
-                raise ValueError("partial result data must be canonical JSON with at most 32 properties")
-            partial_result = ContainerPartialResult(
-                is_last=progress.partial_result.is_last,
-                data=freeze_json(decoded),
-            )
-        except Exception:
-            raise _protocol_error() from None
+    partial_result = _partial_result_from_progress(progress)
     return ContainerProgress(
         invocation_id=event.invocation_id,
         sequence=progress.sequence,
@@ -2041,6 +2034,31 @@ def _progress_from_event(event: container_pb2.ExecutionEvent) -> ContainerProgre
         message=progress.message,
         percent=progress.percent if progress.has_percent else None,
         partial_result=partial_result,
+    )
+
+
+def _partial_result_from_progress(
+    progress: container_pb2.Progress,
+) -> ContainerPartialResult | None:
+    if not progress.HasField("partial_result"):
+        return None
+    if progress.state != "progress":
+        raise _protocol_error()
+    data_json = progress.partial_result.data_json
+    if not data_json or len(data_json) > MAX_PARTIAL_RESULT_BYTES:
+        raise _protocol_error()
+    try:
+        decoded = _decode_json_object(data_json, "partial result data")
+        if (
+            len(decoded) > MAX_PARTIAL_RESULT_PROPERTIES
+            or canonical_json_bytes(decoded) != data_json
+        ):
+            raise ValueError("partial result data must be canonical JSON with at most 32 properties")
+    except Exception:
+        raise _protocol_error() from None
+    return ContainerPartialResult(
+        is_last=progress.partial_result.is_last,
+        data=freeze_json(decoded),
     )
 
 
