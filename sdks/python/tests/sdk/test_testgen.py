@@ -425,12 +425,14 @@ def test_adversarial_manifest_filenames_render_as_comment_text(tmp_path: Path) -
         # control code point the filename carried was escaped.
         assert all(byte >= 0x20 or byte == 0x0A for byte in raw), name
         source = raw.decode("utf-8")
-        assert "\u2028" not in source and "\u2029" not in source, name
+        assert "\u2028" not in source, name
+        assert "\u2029" not in source, name
         compile(source, str(module_path), "exec")
         structure = [type(node).__name__ for node in ast.parse(source).body]
         assert structure == baseline_structure, name
         regenerate = [line for line in source.splitlines() if "Regenerate with" in line]
-        assert len(regenerate) == 1 and regenerate[0].startswith("#"), name
+        assert len(regenerate) == 1, name
+        assert regenerate[0].startswith("#"), name
         for line in source.splitlines():
             if "import os" in line or "pwned" in line or "nosep" in line:
                 assert line.lstrip().startswith("#"), (name, line)
