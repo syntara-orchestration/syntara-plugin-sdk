@@ -55,6 +55,40 @@ def _invocation() -> ContainerInvocation:
     )
 
 
+def _tls_client_channel(
+    address: str,
+    material,
+    *,
+    certificate: Path | None = None,
+    key: Path | None = None,
+) -> grpc.Channel:
+    """One TLS client channel that trusts the material's server CA.
+
+    ``certificate`` and ``key`` default to the trusted client pair and may
+    name a pair signed by a different CA (the untrusted-client case).
+    """
+
+    client_certificate = certificate if certificate is not None else material.client_certificate
+    client_key = key if key is not None else material.client_key
+    return grpc.secure_channel(
+        address,
+        grpc.ssl_channel_credentials(
+            root_certificates=material.client_ca.read_bytes(),
+            private_key=client_key.read_bytes(),
+            certificate_chain=client_certificate.read_bytes(),
+        ),
+    )
+
+
+def _certless_client_channel(address: str, material) -> grpc.Channel:
+    """One TLS client channel that presents no client certificate."""
+
+    return grpc.secure_channel(
+        address,
+        grpc.ssl_channel_credentials(root_certificates=material.client_ca.read_bytes()),
+    )
+
+
 def _record_service_shutdown(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """Wrap the registration call so the test observes service.shutdown()."""
 
@@ -173,18 +207,10 @@ def test_tcp_listener_serves_over_mutual_tls(tmp_path: Path) -> None:
     assert isinstance(runtime, ContainerRuntimeServer)
     assert isinstance(runtime.service, ContainerRuntimeService)
     runtime.server.start()
-    credentials = grpc.ssl_channel_credentials(
-        root_certificates=material.client_ca.read_bytes(),
-        private_key=material.client_key.read_bytes(),
-        certificate_chain=material.client_certificate.read_bytes(),
-    )
-    channel = grpc.secure_channel(runtime.address, credentials)
+    channel = _tls_client_channel(runtime.address, material)
     # A TLS client without a client certificate: mutual TLS is enforced by
     # the handshake, so this must fail even though the channel itself is TLS.
-    certless = grpc.secure_channel(
-        runtime.address,
-        grpc.ssl_channel_credentials(root_certificates=material.client_ca.read_bytes()),
-    )
+    certless = _certless_client_channel(runtime.address, material)
     plain = grpc.insecure_channel(runtime.address)
     plain_client = ContainerClient(plain)
     certless_client = ContainerClient(certless)
@@ -205,6 +231,43 @@ def test_tcp_listener_serves_over_mutual_tls(tmp_path: Path) -> None:
         runtime.service.shutdown()
 
 
+def test_client_certificate_from_an_untrusted_ca_is_refused(tmp_path: Path) -> None:
+    # The client trusts the server's CA but presents a certificate signed by
+    # a CA the server does not trust: the handshake must refuse it, while the
+    # trusted client keeps serving as the positive control.
+    material = _tls_material(tmp_path)
+    rogue_directory = tmp_path / "rogue-ca"
+    rogue_directory.mkdir()
+    rogue_material = _tls_material(rogue_directory)
+    registry = _registry()
+    runtime = create_container_runtime_server(
+        registry,
+        address=f"127.0.0.1:{_free_port()}",
+        tls_certificate=material.server_certificate,
+        tls_key=material.server_key,
+        tls_client_ca=material.client_ca,
+    )
+    runtime.server.start()
+    trusted = _tls_client_channel(runtime.address, material)
+    rogue = _tls_client_channel(
+        runtime.address,
+        material,
+        certificate=rogue_material.client_certificate,
+        key=rogue_material.client_key,
+    )
+    trusted_client = ContainerClient(trusted)
+    rogue_client = ContainerClient(rogue)
+    try:
+        assert trusted_client.health(timeout_seconds=5) == ("step.v1",)
+        with pytest.raises(ContainerRemoteError):
+            rogue_client.health(timeout_seconds=5)
+    finally:
+        trusted.close()
+        rogue.close()
+        runtime.server.stop(None)
+        runtime.service.shutdown()
+
+
 def test_ephemeral_tcp_port_returns_the_bound_address(tmp_path: Path) -> None:
     material = _tls_material(tmp_path)
     registry = _registry()
@@ -217,12 +280,7 @@ def test_ephemeral_tcp_port_returns_the_bound_address(tmp_path: Path) -> None:
     )
     assert runtime.address != "127.0.0.1:0"
     runtime.server.start()
-    credentials = grpc.ssl_channel_credentials(
-        root_certificates=material.client_ca.read_bytes(),
-        private_key=material.client_key.read_bytes(),
-        certificate_chain=material.client_certificate.read_bytes(),
-    )
-    channel = grpc.secure_channel(runtime.address, credentials)
+    channel = _tls_client_channel(runtime.address, material)
     try:
         assert ContainerClient(channel).health(timeout_seconds=5) == ("step.v1",)
     finally:
@@ -374,12 +432,7 @@ def test_a_second_tcp_server_cannot_silently_share_the_port(tmp_path: Path) -> N
                 tls_client_ca=material.client_ca,
             )
         first.server.start()
-        credentials = grpc.ssl_channel_credentials(
-            root_certificates=material.client_ca.read_bytes(),
-            private_key=material.client_key.read_bytes(),
-            certificate_chain=material.client_certificate.read_bytes(),
-        )
-        channel = grpc.secure_channel(first.address, credentials)
+        channel = _tls_client_channel(first.address, material)
         try:
             assert ContainerClient(channel).health(timeout_seconds=5) == ("step.v1",)
         finally:
