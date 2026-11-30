@@ -64,6 +64,16 @@ Do not rely on the scan. Apply these patterns when you write a step type:
   type and assert `assert_no_secrets` on the outcome. See
   [Testing credentials](testing.md#testing-credentials).
 
+Applied to a step's return value, the difference is one line:
+
+```python
+return {"issue_id": issue.id}        # ✓ opaque reference, nothing to leak
+```
+
+```python
+return {"token": document["token"]}  # ✗ echoes a delivered credential
+```
+
 ## Local display scrubbing
 
 `syntara-plugin run` masks what it prints: the values of input fields your
