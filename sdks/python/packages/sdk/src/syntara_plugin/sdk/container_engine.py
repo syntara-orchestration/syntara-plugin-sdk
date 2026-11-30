@@ -426,7 +426,7 @@ def managed_runtime(
         # the finally like Ctrl-C does; restore the previous handler after.
         previous_handler = _install_sigterm_exit()
         # The cleanup guard starts before the container is created, not after:
-        # a start failure (a port race, the engine timeout, Ctrl-C) must not
+        # a start failure (the engine timeout, Ctrl-C) must not
         # leave the named container behind. Removal is best effort, so a
         # failure before creation is harmless.
         runtime: ManagedRuntime | None = None
@@ -443,6 +443,7 @@ def managed_runtime(
                 resolved_path,
                 probe_network=probe_network,
                 probe_only=probe_only,
+                scrub=scrub,
             )
             container_liveness = _container_liveness(engine, name, image, scrub)
 
@@ -474,10 +475,9 @@ def _published_runtime(
     *,
     probe_network: str | None = None,
     probe_only: bool = False,
+    scrub: Callable[[str], str] | None = None,
 ) -> ManagedRuntime:
     """Run the container on a published loopback port with generated mTLS."""
-
-    port = _free_port()
     use_podman_machine_tunnel = (
         probe_only and engine.command == "podman" and sys.platform == "darwin"
     )
@@ -502,7 +502,7 @@ def _published_runtime(
                 *(
                     []
                     if use_podman_machine_tunnel
-                    else ["--publish", f"127.0.0.1:{port}:50051"]
+                    else ["--publish", "127.0.0.1::50051"]
                 ),
                 "--volume",
                 f"{material.server_certificate}:/run/secrets/server.crt:{mount_mode}",
@@ -568,6 +568,7 @@ def _published_runtime(
         )
     tunnel_process: subprocess.Popen[bytes] | None = None
     if use_podman_machine_tunnel:
+        port = _free_port()
         try:
             container_address = _podman_container_address(name, probe_network)
             tunnel_process = _start_podman_machine_tunnel(
@@ -579,6 +580,8 @@ def _published_runtime(
             if tunnel_process is not None:
                 _stop_tunnel(tunnel_process)
             raise
+    else:
+        port = _published_port(engine, name, image, scrub)
     runtime = ManagedRuntime(
         engine=engine,
         image=image,
@@ -592,6 +595,50 @@ def _published_runtime(
         tunnel_process=tunnel_process,
     )
     return runtime
+
+
+def _published_port(
+    engine: ContainerEngine,
+    name: str,
+    image: str,
+    scrub: Callable[[str], str] | None,
+) -> int:
+    """Read and validate the engine's loopback mapping for this container."""
+
+    try:
+        completed = subprocess.run(
+            [
+                engine.command,
+                "container",
+                "inspect",
+                "--format",
+                "{{json .NetworkSettings.Ports}}",
+                name,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_INSPECT_TIMEOUT_SECONDS,
+            check=False,
+        )
+        ports = json.loads(completed.stdout) if completed.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        ports = None
+    mappings = ports.get("50051/tcp") if isinstance(ports, Mapping) else None
+    mapping = mappings[0] if isinstance(mappings, list) and len(mappings) == 1 else None
+    host_ip = mapping.get("HostIp") if isinstance(mapping, Mapping) else None
+    host_port = mapping.get("HostPort") if isinstance(mapping, Mapping) else None
+    if (
+        host_ip == "127.0.0.1"
+        and isinstance(host_port, str)
+        and re.fullmatch(r"[0-9]{1,5}", host_port) is not None
+        and 1 <= int(host_port) <= 65535
+    ):
+        return int(host_port)
+
+    exit_code = _container_exit_code(engine, name)
+    if exit_code is not None:
+        raise _container_exit_error(engine, name, image, exit_code, scrub)
+    raise RunExecutionError("could not resolve the managed workload container's loopback port")
 
 
 def _podman_container_address(name: str, network: str | None) -> str:
@@ -1067,7 +1114,7 @@ def _run_openssl(*arguments: str) -> None:
 
 
 def _free_port() -> int:
-    """Reserve one free loopback port for the published container listener."""
+    """Choose a local port for the macOS Podman-machine SSH tunnel."""
 
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))

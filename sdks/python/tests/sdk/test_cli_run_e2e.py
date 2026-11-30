@@ -1196,3 +1196,77 @@ def test_image_mode_delivers_the_credential_over_the_callback(
     captured = capsys.readouterr()
     assert _CREDENTIAL_TOKEN not in captured.out
     assert _CREDENTIAL_TOKEN not in captured.err
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+def test_managed_image_uses_inspected_endpoint_and_authenticates_before_invoking(
+    tmp_path: Path, monkeypatch, trusted: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from syntara_plugin.runtime.adapter import container_step_for_binding
+    from syntara_plugin.sdk import container_engine, runner
+    from syntara_plugin.testing.bindings_factory import installed_binding
+
+    workspace, package, plugin_name = _write_real_step_workspace(tmp_path / "ws")
+    monkeypatch.syspath_prepend(str(workspace))
+    step = importlib.import_module(f"{package}.steps").OkStep()
+    binding = installed_binding(step, identity=f"run.{plugin_name}.ok")
+    revision = next(
+        str(t["step_revision_id"])
+        for t in _compiled_targets(workspace)
+        if t["identity"] == f"run.{plugin_name}.ok"
+    )
+    service, port, server = _start_recording_server(
+        {revision: container_step_for_binding(binding, step_revision_id=revision)}
+    )
+    own_material = _TLS_MATERIAL if trusted else container_engine._generate_tls_material(tmp_path)
+    assert own_material is not None
+    removed = []
+    monkeypatch.setattr(
+        container_engine, "_select_engine", lambda image: container_engine.ContainerEngine("podman")
+    )
+    monkeypatch.setattr(container_engine, "_generate_tls_material", lambda directory: own_material)
+    monkeypatch.setattr(
+        container_engine, "_remove_container", lambda engine, name: removed.append(name)
+    )
+
+    def fake_run(command, **kwargs):
+        if command[1:3] == ["container", "inspect"]:
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({"50051/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}),
+                stderr="",
+            )
+        if command[1] == "inspect":
+            return SimpleNamespace(returncode=0, stdout="true 0", stderr="")
+        return SimpleNamespace(returncode=0, stdout="id", stderr="")
+
+    monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+    health = runner._health
+    monkeypatch.setattr(
+        runner,
+        "_health",
+        lambda client, address, **kwargs: health(
+            client, address, startup_seconds=0, liveness=kwargs.get("liveness")
+        ),
+    )
+    try:
+        status = main(
+            [
+                "run",
+                "--manifest",
+                str(workspace / "plugin.yaml"),
+                "ok",
+                "--mode",
+                "image",
+                "--input",
+                '{"title":"Hello"}',
+            ]
+        )
+    finally:
+        _stop(server)
+    assert status == (0 if trusted else 1)
+    assert service.rpc_order == (["Health", "Execute"] if trusted else [])
+    assert len(service.invocations) == (1 if trusted else 0)
+    assert len(removed) == 1
