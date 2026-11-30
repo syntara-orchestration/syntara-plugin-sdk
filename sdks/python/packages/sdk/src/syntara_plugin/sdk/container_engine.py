@@ -419,7 +419,9 @@ def managed_runtime(
     (docker userns-remap) translates group ids into subordinate ranges; no
     host-side group grant can match either, so the managed path requires a
     Linux container engine, refuses remapped rootful engines, and refuses
-    non-Linux hosts instead of shipping a key the runtime cannot read.
+    non-Linux hosts instead of shipping a key the runtime cannot read. A
+    VM-boundary engine on a Linux host is not detected and fails at the
+    runtime's key check.
 
     The container is started without ``--rm`` and removed only after the
     block, so a container that exits early keeps its exit status and log

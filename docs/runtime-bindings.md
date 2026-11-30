@@ -178,9 +178,12 @@ are not wire or artifact compatible with this alpha change.
 | Annotated language has no matching declared component | Fail; declare the correct runtime component. |
 | Missing image annotations or failed Health/transport probe | Fail. |
 
-On macOS with Podman, the SDK uses a temporary OpenSSH tunnel through the
-Podman machine to query the workload on its internal network; the workload
-remains disconnected from external networks.
+The managed probe requires a Linux container engine: the restricted TLS
+key delivery relies on the host's group semantics, which a VM boundary
+such as the Podman machine does not preserve, so on macOS the probe
+refuses to run instead of starting a workload whose key it cannot deliver.
+The former SSH tunnel path through the Podman machine is not used until a
+delivery that survives the VM boundary is designed.
 
 The image annotation remains the declared version, and the Health response
 supplies a second value for the SDK to compare. Because the image controls that

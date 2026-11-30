@@ -1182,16 +1182,17 @@ def check_private_key_access(path: Path) -> None:
     to, and an other-read layout whose exposure a verified restriction
     contains: an ancestor directory withholds traverse from other
     identities and the key has no second hard link, so no other local
-    identity can reach the file to read it. The key being a mount does not verify anything by itself, because a
-    bind-mounted world-readable key beneath publicly traversable
-    directories stays readable by every identity that can reach it. A
-    world-readable key is refused when a restricted arrangement already
-    works for this process and when no verified restriction contains its
-    other-read exposure, because the broader mode grants read access to
-    every local identity for no benefit. Symlinks are resolved, so a
-    mounted secret that links to its real file is inspected at the target.
-    Diagnostics name paths, modes, and owners, never key contents. Raises
-    :class:`RuntimeServerError` on every refusal.
+    identity can reach the file to read it. The key being a mount does not
+    verify anything by itself, because a bind-mounted world-readable key
+    beneath publicly traversable directories stays readable by every
+    identity that can reach it. A world-readable key is refused when a
+    restricted arrangement already works for this process and when no
+    verified restriction contains its other-read exposure, because the
+    broader mode grants read access to every local identity for no benefit.
+    Symlinks are resolved, so a mounted secret that links to its real file
+    is inspected at the target. Diagnostics name paths, modes, owners, and
+    link counts, never key contents. Raises :class:`RuntimeServerError` on
+    every refusal.
     """
 
     try:
