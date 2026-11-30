@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from contracts.helpers import step_document, target_metadata
 from syntara_plugin.contracts import (
+    build_validator,
     canonical_json_digest,
     load_bundle,
     registration_manifest,
@@ -20,8 +21,11 @@ from syntara_plugin.sdk import (
     CompilationError,
     Plugin,
     Target,
+    build_plugin_artifact,
     compile_model,
     compile_workspace,
+    read_plugin_artifact_archive,
+    write_plugin_artifact_archive,
 )
 from syntara_plugin.sdk.authoring import _sdk_semver
 
@@ -870,6 +874,133 @@ def test_inline_and_asset_documents_preserve_identical_schema_semantics(tmp_path
         b'"description":"Inputs used to create an issue."'
         in asset.assets["schemas/input.json"].content
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "asset_path"),
+    [("Action", None), ("Control", "schemas/input.json"), ("Trigger", "schemas/input.yaml")],
+)
+def test_input_deprecations_survive_compilation_and_oci_packaging(
+    tmp_path: Path, kind: str, asset_path: str | None
+) -> None:
+    input_schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+            "legacy": {
+                "type": "string",
+                "deprecated": True,
+                "x-syntara-deprecation": {
+                    "message": "Use the new field.",
+                    "replacement": "/new~1name~0",
+                    "removalVersion": "2.0.0-rc.1",
+                },
+            },
+            "old": {"type": "integer", "deprecated": True},
+            "new/name~": {"type": "string"},
+        },
+    }
+    source = {"kind": "inline", "value": input_schema}
+    if asset_path:
+        source = {"kind": "asset", "path": asset_path}
+    target = {"Action": lambda: _action(source), "Control": _control, "Trigger": _trigger}[kind]()
+    target["spec"]["input"] = source
+    root = _workspace(tmp_path, action=target)
+    if asset_path:
+        asset = tmp_path / asset_path
+        asset.parent.mkdir()
+        asset.write_text(json.dumps(input_schema) if asset.suffix == ".json" else _yaml(input_schema))
+
+    compilation = _compile(root)
+    (compiled,) = compilation.descriptor["spec"]["targets"]
+    assert compiled["input"] == input_schema
+    assert compiled["schemaDigests"]["input"] == canonical_json_digest(input_schema)
+    if asset_path:
+        assert compilation.assets[asset_path].content == asset.read_bytes()
+
+    archive = tmp_path / "plugin.tar"
+    write_plugin_artifact_archive(build_plugin_artifact(compilation), archive)
+    packaged = json.loads(read_plugin_artifact_archive(archive).plugin_manifest.content)
+    assert packaged["spec"]["targets"] == [compiled]
+
+
+@pytest.mark.parametrize(
+    ("property_schema", "error_suffix"),
+    [
+        ({"deprecated": "true"}, "/deprecated"),
+        ({"x-syntara-deprecation": {}}, "/x-syntara-deprecation"),
+        ({"deprecated": False, "x-syntara-deprecation": {}}, "/x-syntara-deprecation"),
+        ({"deprecated": True, "x-syntara-deprecation": []}, "/x-syntara-deprecation"),
+        ({"deprecated": True, "x-syntara-deprecation": {"unknown": "value"}}, "/x-syntara-deprecation/unknown"),
+        ({"deprecated": True, "x-syntara-deprecation": {"message": " \n"}}, "/x-syntara-deprecation/message"),
+        ({"deprecated": True, "x-syntara-deprecation": {"message": 123}}, "/x-syntara-deprecation/message"),
+        ({"deprecated": True, "x-syntara-deprecation": {"replacement": "/bad~2escape"}}, "/x-syntara-deprecation/replacement"),
+        ({"deprecated": True, "x-syntara-deprecation": {"replacement": "#/new"}}, "/x-syntara-deprecation/replacement"),
+        ({"deprecated": True, "x-syntara-deprecation": {"replacement": ""}}, "/x-syntara-deprecation/replacement"),
+        ({"deprecated": True, "x-syntara-deprecation": {"removalVersion": "v2.0"}}, "/x-syntara-deprecation/removalVersion"),
+    ],
+)
+@pytest.mark.parametrize("asset_backed", [False, True])
+def test_invalid_input_deprecation_reports_source_schema_path(
+    tmp_path: Path, property_schema: dict[str, object], error_suffix: str, asset_backed: bool
+) -> None:
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {"legacy/name~": property_schema},
+    }
+    if asset_backed:
+        source = {"kind": "asset", "path": "input.json"}
+        (tmp_path / "input.json").write_text(json.dumps(schema))
+        file_name, prefix = "input.json", "$"
+    else:
+        source = {"kind": "inline", "value": schema}
+        file_name, prefix = "steps/create-issue/manifest.yaml", "$/spec/input/value"
+    root = _workspace(tmp_path, action=_action(source))
+
+    with pytest.raises(CompilationError) as error:
+        _compile(root)
+
+    (diagnostic,) = error.value.diagnostics
+    assert diagnostic.code == "SCHEMA_DOCUMENT_INVALID"
+    assert diagnostic.location.file == file_name
+    assert diagnostic.location.path == f"{prefix}/properties/legacy~1name~0{error_suffix}"
+    assert diagnostic.location.path in diagnostic.message
+
+
+def test_input_deprecation_changes_contract_identity_without_changing_validation() -> None:
+    legacy = {"type": "string"}
+    nested = {"type": "string", "deprecated": True, "x-syntara-deprecation": "opaque"}
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {"legacy": legacy, "nested": {"properties": {"key": nested}}},
+        "required": ["legacy"],
+        "additionalProperties": False,
+    }
+    source = {"kind": "inline", "value": schema}
+    results = []
+    for metadata in ({}, {"deprecated": True}, {"x-syntara-deprecation": {}}):
+        legacy.update(metadata)
+        results.append(
+            compile_model(
+                _typed_plugin(_plugin()),
+                [Target("steps/create-issue/manifest.yaml", _action(source))],
+                image_bindings={"plugin-workload": DIGEST},
+            )
+        )
+
+    specs = [result.descriptor["spec"] for result in results]
+    targets = [spec["targets"][0] for spec in specs]
+    assert len({target["schemaDigests"]["input"] for target in targets}) == len(targets)
+    assert len({target["schemaDigests"]["output"] for target in targets}) == 1
+    assert len({target["step_revision_id"] for target in targets}) == len(targets)
+    assert len({spec["plugin_revision_id"] for spec in specs}) == len(specs)
+    for target in targets:
+        assert target["input"]["properties"]["nested"]["properties"]["key"] == nested
+        validator = build_validator(target["input"])
+        assert validator.is_valid({"legacy": "old value"})
+        assert not validator.is_valid({"legacy": 123})
+        assert not validator.is_valid({})
 
 
 def test_workspace_documentation_is_a_signed_markdown_asset(tmp_path: Path) -> None:
