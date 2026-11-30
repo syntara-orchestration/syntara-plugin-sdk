@@ -1656,6 +1656,31 @@ def test_private_key_access_accepts_traversal_restricted_delivery(
     check_private_key_access(key)
 
 
+def test_private_key_access_accepts_a_mounted_directory_that_withholds_traverse(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A mounted key directory others cannot traverse is a verified restriction.
+
+    This is the usual container delivery of the remediation: a 0750 key
+    directory bind-mounted into the runtime. The mount root's own mode is
+    inspected before the walk stops at the boundary, so the directory
+    restricts the key wherever its filesystem is mounted.
+    """
+
+    directory = tmp_path / "tls"
+    directory.mkdir()
+    directory.chmod(0o750)
+    key = directory / "server.key"
+    key.write_text("key", encoding="utf-8")
+    key.chmod(0o644)
+    monkeypatch.setattr(os, "geteuid", lambda: 65534)
+    monkeypatch.setattr(os, "getegid", lambda: 65534)
+    monkeypatch.setattr(os, "getgroups", lambda: [65534])
+    monkeypatch.setattr(os.path, "ismount", lambda target: Path(target) == directory)
+
+    check_private_key_access(key)
+
+
 def test_private_key_access_rejects_hard_linked_keys_behind_restricted_traversal(
     tmp_path: Path, monkeypatch
 ) -> None:
