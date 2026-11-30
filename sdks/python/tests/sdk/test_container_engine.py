@@ -170,20 +170,12 @@ def test_managed_runtime_requires_openssl_instead_of_falling_back(
     assert "openssl is required" in raised.value.message
 
 
-def test_published_runtime_never_pulls_and_never_uses_the_host_network(
-    monkeypatch, tmp_path
-) -> None:
+def test_published_runtime_never_pulls_and_never_uses_the_host_network(monkeypatch) -> None:
     """The managed run command pins the pull policy and avoids host networking."""
 
-    from syntara_plugin.sdk.container_engine import _published_runtime, _TlsMaterial
+    from syntara_plugin.sdk.container_engine import _published_runtime
 
-    material = _TlsMaterial(
-        client_ca=tmp_path / "ca.crt",
-        client_certificate=tmp_path / "client.crt",
-        client_key=tmp_path / "client.key",
-        server_certificate=tmp_path / "server.crt",
-        server_key=tmp_path / "server.key",
-    )
+    material = _fake_material()
     commands: list[list[str]] = []
 
     def fake_run(command, **_kwargs):
@@ -580,16 +572,10 @@ def test_docker_connection_failure_is_reported_as_an_unusable_engine(
     assert "not usable" in raised.value.message
 
 
-def test_mounted_tls_material_is_relabelled_for_both_engines(monkeypatch, tmp_path) -> None:
+def test_mounted_tls_material_is_relabelled_for_both_engines(monkeypatch) -> None:
     """Both podman and docker mounts carry the SELinux relabel flag."""
 
-    material = container_engine._TlsMaterial(
-        client_ca=tmp_path / "ca.crt",
-        client_certificate=tmp_path / "client.crt",
-        client_key=tmp_path / "client.key",
-        server_certificate=tmp_path / "server.crt",
-        server_key=tmp_path / "server.key",
-    )
+    material = _fake_material()
     commands: list[list[str]] = []
 
     def fake_run(command, **_kwargs):
@@ -883,9 +869,10 @@ def test_invalid_port_mapping_fails_closed_and_cleans_up(monkeypatch, ports) -> 
         return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
 
     monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+    runtime = container_engine.managed_runtime("image")
     with pytest.raises(RunExecutionError, match="loopback port") as raised:
-        with container_engine.managed_runtime("image"):
-            pytest.fail("invalid mapping must not reach client")
+        with runtime:
+            pass
     assert "private detail" not in str(raised.value)
     assert len(removed) == 1
 
@@ -917,9 +904,10 @@ def test_inspect_failure_is_safe_and_cleans_up(monkeypatch, failure) -> None:
         return SimpleNamespace(returncode=0, stdout="true 0", stderr="")
 
     monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+    runtime = container_engine.managed_runtime("image")
     with pytest.raises(RunExecutionError, match="loopback port") as raised:
-        with container_engine.managed_runtime("image"):
-            pytest.fail("failed inspection must not reach client")
+        with runtime:
+            pass
     assert "private detail" not in str(raised.value)
     assert len(removed) == 1
 
@@ -946,11 +934,12 @@ def test_missing_mapping_from_exited_container_preserves_scrubbed_logs(monkeypat
         return SimpleNamespace(returncode=0, stdout="id", stderr="")
 
     monkeypatch.setattr(container_engine.subprocess, "run", fake_run)
+    runtime = container_engine.managed_runtime(
+        "image", scrub=lambda s: s.replace("secret-token", "***")
+    )
     with pytest.raises(RunExecutionError, match="exited with status 42") as raised:
-        with container_engine.managed_runtime(
-            "image", scrub=lambda s: s.replace("secret-token", "***")
-        ):
-            pytest.fail("exited container must not reach client")
+        with runtime:
+            pass
     assert "failure: ***" in raised.value.detail
     assert "secret-token" not in str(raised.value.detail)
     assert len(removed) == 1

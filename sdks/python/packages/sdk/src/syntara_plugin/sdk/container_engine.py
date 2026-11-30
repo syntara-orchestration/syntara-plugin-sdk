@@ -630,7 +630,7 @@ def _published_port(
     if (
         host_ip == "127.0.0.1"
         and isinstance(host_port, str)
-        and re.fullmatch(r"[0-9]{1,5}", host_port) is not None
+        and re.fullmatch(r"\d{1,5}", host_port, flags=re.ASCII) is not None
         and 1 <= int(host_port) <= 65535
     ):
         return int(host_port)
