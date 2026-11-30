@@ -44,7 +44,8 @@ restricted arrangement, and refuses a world-readable key when a restricted
 arrangement already works for the process or when no verified restriction
 contains its other-read exposure. Other-read is accepted only behind a
 verified restriction: an ancestor directory withholds traverse from other
-identities. Neither a mount boundary, a filesystem root included, nor a
+identities and the key has no second hard link, which would reach the file
+through ancestors the check never inspects. Neither a mount boundary, a filesystem root included, nor a
 bind-mounted key file is a restriction on its own. Diagnostics name paths,
 modes, and owners, never key contents.
 

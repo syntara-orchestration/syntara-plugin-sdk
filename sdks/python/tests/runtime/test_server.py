@@ -1656,6 +1656,35 @@ def test_private_key_access_accepts_traversal_restricted_delivery(
     check_private_key_access(key)
 
 
+def test_private_key_access_rejects_hard_linked_keys_behind_restricted_traversal(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A hard link reaches the key without crossing the restricted directory.
+
+    The resolved path sits behind a directory others cannot traverse, but
+    a second link to the same file beneath a public directory exposes the
+    world-readable mode to every identity, so the walk over one path's
+    ancestors verifies nothing about the file.
+    """
+
+    restricted = tmp_path / "restricted"
+    restricted.mkdir()
+    restricted.chmod(0o750)
+    public = tmp_path / "public"
+    public.mkdir()
+    public.chmod(0o755)
+    key = restricted / "server.key"
+    key.write_text("key", encoding="utf-8")
+    key.chmod(0o644)
+    os.link(key, public / "server.key")
+    monkeypatch.setattr(os, "geteuid", lambda: 65534)
+    monkeypatch.setattr(os, "getegid", lambda: 65534)
+    monkeypatch.setattr(os, "getgroups", lambda: [65534])
+
+    with pytest.raises(RuntimeServerError, match="world-readable"):
+        check_private_key_access(key)
+
+
 def test_private_key_access_rejects_world_readable_keys_at_mount_roots(
     tmp_path: Path, monkeypatch
 ) -> None:

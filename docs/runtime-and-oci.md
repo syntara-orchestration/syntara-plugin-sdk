@@ -383,7 +383,8 @@ credential helper, before the key is read. The key may be readable by its
 owner only (`0600`), by a group the runtime user belongs to (`0640` with
 that group), or through other-read when a verified restriction contains
 the exposure: an ancestor directory withholds traverse from other
-identities, so no other local identity can reach the file to read it. A
+identities and the key has no second hard link, so no other local identity
+can reach the file to read it. A
 mounted key is held to the same requirement, because a bind-mounted
 world-readable key beneath publicly traversable directories stays
 readable by every identity that can reach it. A key that is world-readable

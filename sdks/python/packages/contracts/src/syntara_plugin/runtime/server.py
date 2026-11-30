@@ -1181,8 +1181,8 @@ def check_private_key_access(path: Path) -> None:
     an owner-only key, a group-readable key for a group this process belongs
     to, and an other-read layout whose exposure a verified restriction
     contains: an ancestor directory withholds traverse from other
-    identities, so no other local identity can reach the file to read it.
-    The key being a mount does not verify anything by itself, because a
+    identities and the key has no second hard link, so no other local
+    identity can reach the file to read it. The key being a mount does not verify anything by itself, because a
     bind-mounted world-readable key beneath publicly traversable
     directories stays readable by every identity that can reach it. A
     world-readable key is refused when a restricted arrangement already
@@ -1239,15 +1239,18 @@ def check_private_key_access(path: Path) -> None:
             "  restrict the key to its owner (chmod 0600) or to the runtime "
             "group (chmod 0640 with that group)"
         )
-    if not _traversal_is_restricted(resolved):
+    # A second hard link reaches the same file through ancestors the walk
+    # never inspects, so only a singly linked key can be verified.
+    if status.st_nlink > 1 or not _traversal_is_restricted(resolved):
         raise RuntimeServerError(
             "the TLS private key is world-readable without a verified restriction\n"
             f"  key path: {_diagnostic_path_text(path)}\n"
             f"  resolved: {_diagnostic_path_text(resolved)}\n"
-            f"  mode: {mode:04o}, owner {status.st_uid}, group {status.st_gid}\n"
+            f"  mode: {mode:04o}, owner {status.st_uid}, group {status.st_gid}, "
+            f"links {status.st_nlink}\n"
             "  restrict the key to its owner (chmod 0600) or to the runtime "
-            "group (chmod 0640 with that group), or place it in a directory "
-            "other identities cannot traverse"
+            "group (chmod 0640 with that group), or place it, with no other "
+            "hard link, in a directory other identities cannot traverse"
         )
 
 
