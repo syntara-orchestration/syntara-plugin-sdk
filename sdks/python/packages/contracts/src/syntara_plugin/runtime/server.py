@@ -32,20 +32,27 @@ from .bindings import (
     validate_executable_step_binding,
 )
 from .container import (
+    _PARTIAL_PROGRESS_WAKEUP,
     ContainerInvocation,
     ContainerResult,
     ContainerRuntimeService,
     ContainerStepHandler,
     StepRegistry,
     _cancelled_event,
+    _close_partial_result_reporter,
     _failure_for,
     _log_notification,
+    _log_unexpected_runtime_failure,
+    _new_partial_result_reporter,
+    _PartialProgressMailbox,
+    _PartialResultReporter,
     add_container_runtime_service,
     failure_event,
     invocation_from_request,
     terminal_execution_event,
 )
 from .credential_callback import CallbackCredentialProvider
+from .execution import StepExecutionError
 from .metadata import probe_runtime_components
 from .protocol import container_pb2, container_pb2_grpc
 from .step import BaseStep
@@ -179,6 +186,7 @@ class _ExecutionSession:
     invocation_id: str = ""
     cancellation: Event | None = None
     provider: CallbackCredentialProvider | None = None
+    partial_progress_mailbox: _PartialProgressMailbox | None = None
     receiver: asyncio.Task[None] | None = None
     worker: asyncio.Task[None] | None = None
 
@@ -204,7 +212,10 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
             raise ValueError("max_concurrent_steps must be positive")
         self._steps = steps
         self._runtime_components = tuple(dict(item) for item in runtime_components)
-        self._active: dict[str, tuple[Event, CallbackCredentialProvider, asyncio.Queue[Any]]] = {}
+        self._active: dict[
+            str,
+            tuple[Event, CallbackCredentialProvider, asyncio.Queue[Any], _PartialResultReporter],
+        ] = {}
         self._step_executor = _DaemonStepWorkerPool(max_concurrent_steps)
         self._step_slots = BoundedSemaphore(max_concurrent_steps)
         self._shutdown = False
@@ -217,7 +228,10 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         session = _ExecutionSession(asyncio.Queue())
         try:
             await self._prepare_execution(requests, context, session)
-            async for message in self._stream_messages(session.outgoing):
+            assert session.partial_progress_mailbox is not None
+            async for message in self._stream_messages(
+                session.outgoing, session.partial_progress_mailbox
+            ):
                 yield message
         except StopAsyncIteration:
             return
@@ -270,15 +284,37 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         )
         session.provider = provider
         object.__setattr__(invocation, "credential_provider", provider)
-        self._register_invocation(session.invocation_id, cancellation, provider, session.outgoing)
+
+        def notify_partial_progress() -> None:
+            try:
+                loop.call_soon_threadsafe(
+                    session.outgoing.put_nowait, _PARTIAL_PROGRESS_WAKEUP
+                )
+            except RuntimeError:
+                pass
+
+        partial_progress_mailbox = _PartialProgressMailbox(notify_partial_progress)
+        session.partial_progress_mailbox = partial_progress_mailbox
+        partial_result_reporter = _new_partial_result_reporter(
+            session.invocation_id, partial_progress_mailbox.publish
+        )
+        object.__setattr__(invocation, "_partial_result_reporter", partial_result_reporter)
+        self._register_invocation(
+            session.invocation_id, cancellation, provider, session.outgoing,
+            partial_result_reporter,
+        )
 
         # grpc.aio keeps done callbacks reachable after the RPC ends, so the
         # callback must not hold the provider (and through it the invocation,
         # session and log state) strongly, or every invocation stays alive.
         cancellation_signal = invocation.cancellation
         provider_ref = weakref.ref(provider)
+        partial_result_reporter_ref = weakref.ref(partial_result_reporter)
 
         def close() -> None:
+            reporter = partial_result_reporter_ref()
+            if reporter is not None:
+                reporter.close()
             cancellation_signal.set()
             current = provider_ref()
             if current is not None:
@@ -295,11 +331,23 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
     @staticmethod
     async def _stream_messages(
         outgoing: asyncio.Queue[container_pb2.ExecuteServerMessage | None],
+        partial_progress_mailbox: _PartialProgressMailbox,
     ) -> AsyncIterator[container_pb2.ExecuteServerMessage]:
+        terminal_event_seen = False
         while True:
             message = await outgoing.get()
+            if message is _PARTIAL_PROGRESS_WAKEUP:
+                event = partial_progress_mailbox.take()
+                if event is not None and not terminal_event_seen:
+                    yield container_pb2.ExecuteServerMessage(event=event)
+                continue
             if message is None:
                 return
+            if (
+                message.WhichOneof("message") == "event"
+                and message.event.WhichOneof("event") in {"result", "failure"}
+            ):
+                terminal_event_seen = True
             yield message
 
     def _finish_execution(self, session: _ExecutionSession) -> None:
@@ -388,6 +436,7 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
                     provider.receive_host(message.host_response)
                     continue
                 if kind != "credential_response":
+                    _close_partial_result_reporter(invocation)
                     await AsyncContainerRuntimeService._commit_cancellation(
                         invocation.invocation_id, invocation.cancellation, provider, outgoing
                     )
@@ -439,11 +488,18 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         try:
             result = await self._execute_step(run_and_close, invocation, prepared=prepared)
             event = terminal_execution_event(invocation, result)
+        except StepExecutionError as error:
+            event = _failure_for(invocation.invocation_id, error)
+        except ContainerInvocationError as error:
+            event = _failure_for(invocation.invocation_id, error)
         except Exception as error:
+            _log_unexpected_runtime_failure(provider, error)
             event = _failure_for(invocation.invocation_id, error)
         except BaseException:
             provider.close(discard_logs=True)
             raise
+        finally:
+            _close_partial_result_reporter(invocation)
         claimed = provider._claim_terminal(lambda: event)
         if claimed is None:
             return
@@ -460,7 +516,8 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         active = self._active.get(request.invocation_id)
         if active is None:
             return container_pb2.CancelResponse(accepted=False)
-        cancellation, provider, outgoing = active
+        cancellation, provider, outgoing, reporter = active
+        reporter.close()
         await self._commit_cancellation(request.invocation_id, cancellation, provider, outgoing)
         return container_pb2.CancelResponse(accepted=True)
 
@@ -469,7 +526,8 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         if self._shutdown:
             return
         self._shutdown = True
-        for invocation_id, (cancellation, provider, outgoing) in self._active.copy().items():
+        for invocation_id, (cancellation, provider, outgoing, reporter) in self._active.copy().items():
+            reporter.close()
             event = provider._claim_terminal(partial(_cancelled_event, invocation_id))
             if event is None:
                 continue
@@ -504,6 +562,7 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
         cancellation: Event,
         provider: CallbackCredentialProvider,
         outgoing: asyncio.Queue[Any],
+        reporter: _PartialResultReporter,
     ) -> None:
         if invocation_id in self._active:
             raise ContainerInvocationError(
@@ -511,7 +570,7 @@ class AsyncContainerRuntimeService(container_pb2_grpc.ContainerServiceServicer):
                 "The step is already running.",
                 outcome="not_started",
             )
-        self._active[invocation_id] = (cancellation, provider, outgoing)
+        self._active[invocation_id] = (cancellation, provider, outgoing, reporter)
 
     def _unregister_invocation(self, invocation_id: str, cancellation: Event) -> None:
         active = self._active.get(invocation_id)

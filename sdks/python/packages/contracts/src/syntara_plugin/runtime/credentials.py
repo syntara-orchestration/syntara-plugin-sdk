@@ -744,6 +744,13 @@ class _CredentialScope:
                 return _CredentialScanStatus.LIMIT_EXCEEDED
             return self._scan_active(value)
 
+    def _scan_partial_result(self, value: Any) -> _CredentialScanStatus | None:
+        """Scan an emitted snapshot, or ignore it after invocation teardown."""
+        with self._record_lock:
+            if not self._active:
+                return None
+            return self._scan_active(value)
+
     def scan_log(self, value: Any) -> bool:
         """Scan all log records with one budget, including during read revocation."""
         with self._record_lock:

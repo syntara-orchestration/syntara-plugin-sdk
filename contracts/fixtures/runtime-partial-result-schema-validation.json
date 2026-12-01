@@ -1,0 +1,376 @@
+{
+  "fixtureFormat": "syntara.container.partial-result-schema-validation/v1alpha2",
+  "cases": [
+    {
+      "name": "nested-anchored-object-may-omit-required-fields",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+          "Job": {
+            "$anchor": "job",
+            "type": "object",
+            "required": ["url", "status"],
+            "properties": {
+              "url": {"type": "string"},
+              "status": {"enum": ["queued", "done"]}
+            },
+            "additionalProperties": false
+          }
+        },
+        "type": "object",
+        "required": ["job"],
+        "properties": {"job": {"$ref": "#job"}},
+        "additionalProperties": false
+      },
+      "partialResult": {
+        "isLast": false,
+        "data": {"job": {"url": "https://jobs.example/123"}}
+      },
+      "valid": true
+    },
+    {
+      "name": "anchored-property-values-still-obey-the-schema",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+          "Job": {
+            "$anchor": "job",
+            "type": "object",
+            "required": ["url", "status"],
+            "properties": {
+              "url": {"type": "string"},
+              "status": {"enum": ["queued", "done"]}
+            },
+            "additionalProperties": false
+          }
+        },
+        "type": "object",
+        "required": ["job"],
+        "properties": {"job": {"$ref": "#job"}},
+        "additionalProperties": false
+      },
+      "partialResult": {"isLast": false, "data": {"job": {"url": 123}}},
+      "valid": false
+    },
+    {
+      "name": "nested-resource-anchor-and-recursion-stay-scoped",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+          "outerJob": {
+            "$anchor": "job",
+            "type": "string"
+          },
+          "nestedResource": {
+            "$id": "https://example.com/schemas/nested-job",
+            "$defs": {
+              "Job": {
+                "$anchor": "job",
+                "type": "object",
+                "required": ["url", "status"],
+                "properties": {
+                  "url": {"type": "string"},
+                  "status": {"enum": ["queued", "done"]},
+                  "child": {"$ref": "#job"}
+                },
+                "additionalProperties": false
+              }
+            },
+            "type": "object",
+            "required": ["job"],
+            "properties": {"job": {"$ref": "#job"}},
+            "additionalProperties": false
+          }
+        },
+        "type": "object",
+        "required": ["nested"],
+        "properties": {"nested": {"$ref": "#/$defs/nestedResource"}},
+        "additionalProperties": false
+      },
+      "partialResult": {
+        "isLast": false,
+        "data": {
+          "nested": {
+            "job": {
+              "url": "https://jobs.example/123",
+              "child": {"url": "https://jobs.example/124"}
+            }
+          }
+        }
+      },
+      "valid": true
+    },
+    {
+      "name": "ambiguous-one-of-object-branches-are-allowed-while-incomplete",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["job"],
+            "properties": {"job": {"type": "string"}},
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["message"],
+            "properties": {"message": {"type": "string"}},
+            "additionalProperties": false
+          }
+        ]
+      },
+      "partialResult": {"isLast": false, "data": {}},
+      "valid": true
+    },
+    {
+      "name": "one-of-supplied-fields-must-match-a-branch",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["job"],
+            "properties": {"job": {"type": "string"}},
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["message"],
+            "properties": {"message": {"type": "string"}},
+            "additionalProperties": false
+          }
+        ]
+      },
+      "partialResult": {"isLast": false, "data": {"job": 42}},
+      "valid": false
+    },
+    {
+      "name": "conditional-branch-fields-require-the-discriminator",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "if": {
+          "required": ["kind"],
+          "properties": {"kind": {"const": "job"}}
+        },
+        "then": {
+          "required": ["kind", "url"],
+          "properties": {"kind": {"const": "job"}, "url": {"type": "string"}}
+        },
+        "else": {
+          "required": ["kind", "message"],
+          "properties": {
+            "kind": {"const": "message"},
+            "message": {"type": "string"}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"url": "https://jobs.example/123"}},
+      "valid": false
+    },
+    {
+      "name": "conditional-branch-fields-are-checked-with-the-discriminator",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "if": {
+          "required": ["kind"],
+          "properties": {"kind": {"const": "job"}}
+        },
+        "then": {
+          "required": ["kind", "url"],
+          "properties": {"kind": {"const": "job"}, "url": {"type": "string"}}
+        },
+        "else": {
+          "required": ["kind", "message"],
+          "properties": {
+            "kind": {"const": "message"},
+            "message": {"type": "string"}
+          }
+        }
+      },
+      "partialResult": {
+        "isLast": false,
+        "data": {"kind": "job", "url": "https://jobs.example/123"}
+      },
+      "valid": true
+    },
+    {
+      "name": "empty-final-marker-is-independent-of-output-schema",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "const": {"status": "done"}
+      },
+      "partialResult": {"isLast": true, "data": {}},
+      "valid": true
+    },
+    {
+      "name": "empty-nonfinal-data-still-obeys-output-schema",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "const": {"status": "done"}
+      },
+      "partialResult": {"isLast": false, "data": {}},
+      "valid": false
+    },
+    {
+      "name": "supplied-arrays-must-satisfy-the-complete-array-schema",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "items": {"type": "array", "minItems": 2, "items": {"type": "string"}}
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"items": ["one"]}},
+      "valid": false
+    },
+    {
+      "name": "conditional-any-of-selector-allows-either-discriminator",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "if": {
+          "anyOf": [
+            {"required": ["mode"]},
+            {"required": ["legacy_mode"]}
+          ]
+        },
+        "then": {
+          "required": ["job"],
+          "properties": {"job": {"type": "string"}}
+        },
+        "else": {
+          "required": ["message"],
+          "properties": {"message": {"type": "string"}}
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"mode": "job", "job": "job-123"}},
+      "valid": true
+    },
+    {
+      "name": "conditional-any-of-selector-is-still-required-for-branch-fields",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "if": {
+          "anyOf": [
+            {"required": ["mode"]},
+            {"required": ["legacy_mode"]}
+          ]
+        },
+        "then": {
+          "required": ["job"],
+          "properties": {"job": {"type": "string"}}
+        },
+        "else": {
+          "required": ["message"],
+          "properties": {"message": {"type": "string"}}
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"job": "job-123"}},
+      "valid": false
+    },
+    {
+      "name": "dependent-schema-fields-require-their-trigger",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["kind"],
+        "dependentSchemas": {
+          "kind": {
+            "properties": {"jobId": {"type": "string"}}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"jobId": 123}},
+      "valid": false
+    },
+    {
+      "name": "dependent-schema-fields-are-validated-with-their-trigger",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["kind"],
+        "dependentSchemas": {
+          "kind": {
+            "properties": {"jobId": {"type": "string"}}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"kind": "job", "jobId": "job-123"}},
+      "valid": true
+    },
+    {
+      "name": "dependent-schema-field-values-remain-constrained",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["kind"],
+        "dependentSchemas": {
+          "kind": {
+            "properties": {"jobId": {"type": "string"}}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"kind": "job", "jobId": 123}},
+      "valid": false
+    },
+    {
+      "name": "negated-conditional-branch-fields-require-the-selector",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "if": {
+          "not": {
+            "required": ["mode"],
+            "properties": {"mode": {"const": "job"}}
+          }
+        },
+        "then": {
+          "required": ["message"],
+          "properties": {"message": {"type": "string"}}
+        },
+        "else": {
+          "required": ["mode", "jobId"],
+          "properties": {
+            "mode": {"const": "job"},
+            "jobId": {"type": "string"}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"jobId": 123}},
+      "valid": false
+    },
+    {
+      "name": "negated-conditional-fields-are-checked-with-the-selector",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "if": {
+          "not": {
+            "required": ["mode"],
+            "properties": {"mode": {"const": "job"}}
+          }
+        },
+        "then": {
+          "required": ["message"],
+          "properties": {"message": {"type": "string"}}
+        },
+        "else": {
+          "required": ["mode", "jobId"],
+          "properties": {
+            "mode": {"const": "job"},
+            "jobId": {"type": "string"}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"mode": "job", "jobId": "job-123"}},
+      "valid": true
+    }
+  ]
+}
