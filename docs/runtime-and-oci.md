@@ -969,9 +969,10 @@ is accepted only when it matches that schema; a mismatch is an ABI violation.
 
 The adapter accepts a host-supplied `ResultObjectStore`. `runtime.invoke`
 performs transport-independent output-schema and canonical-JSON validation;
-the adapter applies the container ABI's 1 MiB inline limit and externalizes
-larger valid results through the object store. Authors never import
-`ContainerInvocation` to write or test a step type.
+the adapter applies the container ABI's 2,000,000-byte inline limit and
+externalizes larger valid results through the object store. On deliberate
+failures, output and structured error data share that inline budget. Authors
+never import `ContainerInvocation` to write or test a step type.
 
 On the client, `ContainerClient.execute_wrapped(invocation)` returns the SDK's
 `StandardOutputWrapper`, including the original status message and error metadata.

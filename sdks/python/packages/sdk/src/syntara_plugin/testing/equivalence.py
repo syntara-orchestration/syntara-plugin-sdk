@@ -72,7 +72,7 @@ def assert_outcomes_equivalent(direct: StepOutcome, container: StepOutcome) -> N
     only, never raw values, so a secret-bearing field cannot leak through the
     assertion text into CI logs.
 
-    Equivalence holds within the container ABI's inline result bound (1 MiB):
+    Equivalence holds within the container ABI's inline result bound (2,000,000 bytes):
     above it the container path fails with ``ABI_VIOLATION`` because the
     harness wires no object store, so compare oversized business results on
     the direct path only.

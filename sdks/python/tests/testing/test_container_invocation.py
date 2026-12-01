@@ -131,7 +131,7 @@ class _BigResultStep(ControlStep[_EchoInput, _BigOutput]):
     """Returns a business result above the container inline bound."""
 
     def run(self, inputs: _EchoInput, context: ExecutionContext) -> _BigOutput:
-        return _BigOutput(blob="x" * 1_200_000)
+        return _BigOutput(blob="x" * 2_000_001)
 
 
 class _LoggingStep(ControlStep[_EchoInput, _SleepyOutput]):
@@ -438,7 +438,7 @@ def test_oversized_results_document_the_inline_bound_asymmetry() -> None:
     """Above the container inline bound, equivalence intentionally does not hold.
 
     The harness wires no ResultObjectStore, so a business result larger than
-    the container ABI's 1 MiB inline bound succeeds on the direct path and
+    the container ABI's 2,000,000-byte inline bound succeeds on the direct path and
     fails with ABI_VIOLATION on the container path; large outputs are a
     direct-path concern, as the invoke_step_in_container docstring and
     docs/testing.md state.

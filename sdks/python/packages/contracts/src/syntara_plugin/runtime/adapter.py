@@ -43,9 +43,9 @@ from .step import BaseStep
 
 _REFERENCE = re.compile(r"^[A-Za-z0-9._:-]{1,256}$")
 _INVALID_STEP_RESPONSE = "The step returned an invalid response."
-# Business results above this canonical-JSON size cannot travel inline over the
-# container ABI and are externalized to an object-store reference instead.
-_MAX_INLINE_RESULT_BYTES = 1_048_576
+# Inline business output is capped at this canonical-JSON size. On deliberate
+# failures, error metadata shares this budget and reduces the inline allowance.
+_MAX_INLINE_RESULT_BYTES = 2_000_000
 _PARTIAL_DEFINITIONS_KEYWORD = "$defs"
 
 _PARTIAL_SCHEMA_MAP_KEYWORDS = frozenset(
@@ -944,12 +944,16 @@ def _applied_output_schema_digest(binding: StepBinding) -> str:
 def _place_business_result(
     result: Mapping[str, Any],
     object_store: ResultObjectStore | None,
+    *,
+    inline_limit_bytes: int = _MAX_INLINE_RESULT_BYTES,
 ) -> tuple[Mapping[str, Any] | None, str | None]:
     """Return the business result as inline output or an object-store reference.
 
-    A result within the inline bound travels inline. A larger result is
-    externalized through ``object_store``; when no store is wired, an oversized
-    result is a safe ABI violation rather than a silently truncated response.
+    A result within the supplied inline bound travels inline. A larger result
+    is externalized through ``object_store``; when no store is wired, an
+    oversized result is a safe ABI violation rather than a silently truncated
+    response. Failed outcomes pass a lower bound so output and error JSON fit
+    together within the container message budget.
     """
 
     invalid_result = False
@@ -963,7 +967,7 @@ def _place_business_result(
             _INVALID_STEP_RESPONSE,
             outcome="unknown",
         )
-    if len(payload) <= _MAX_INLINE_RESULT_BYTES:
+    if len(payload) <= inline_limit_bytes:
         return json.loads(payload), None
     if object_store is None:
         raise ContainerInvocationError(
@@ -1012,6 +1016,15 @@ def _container_result(
     output: Mapping[str, Any] | None = None
     object_reference: str | None = None
     business_result = wrapper.result
+    error_result = (
+        wrapper.error.model_dump(mode="json") if wrapper.error is not None else None
+    )
+    inline_output_limit = _MAX_INLINE_RESULT_BYTES
+    if error_result is not None:
+        # The EP gRPC channel is capped at 2 MiB. Keep output and error JSON
+        # together below the SDK's 2,000,000-byte result budget, leaving room
+        # for protobuf fields and the invocation envelope.
+        inline_output_limit -= len(canonical_json_bytes(error_result))
     if business_result is not None:
         if not isinstance(business_result, Mapping):
             raise ContainerInvocationError(
@@ -1019,7 +1032,11 @@ def _container_result(
                 _INVALID_STEP_RESPONSE,
                 outcome="unknown",
             )
-        output, object_reference = _place_business_result(business_result, object_store)
+        output, object_reference = _place_business_result(
+            business_result,
+            object_store,
+            inline_limit_bytes=inline_output_limit,
+        )
 
     error = wrapper.error
     invalid_wrapper = False
@@ -1030,7 +1047,7 @@ def _container_result(
             object_reference=object_reference,
             status_code=wrapper.status_code,
             status_message=wrapper.status_message,
-            error_result=error.model_dump(mode="json") if error is not None else None,
+            error_result=error_result,
             error_schema_digest=error_schema_digest if error is not None else "",
         )
     except (TypeError, ValueError):
