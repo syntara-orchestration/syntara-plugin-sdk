@@ -209,6 +209,45 @@ def test_explicit_host_operation_error_keeps_its_code_and_certainty() -> None:
     assert error.outcome_unknown is False
 
 
+def test_cancel_signals_an_in_flight_host_callback_and_discards_its_response() -> None:
+    started = Event()
+    finished = Event()
+
+    def handle(invocation: ContainerInvocation) -> ContainerResult:
+        context = _execution_context(invocation)
+        try:
+            context.toolbox.model_turn({"prompt": "wait"})
+        except HostOperationError:
+            pass
+        return ContainerResult(_DIGEST, output={"ok": True})
+
+    def host(context: HostOperationRequestContext) -> dict[str, Any]:
+        started.set()
+        assert context.cancellation.wait(5)
+        assert context.cancelled is True
+        finished.set()
+        return {"late": True}
+
+    server = grpc.server(ThreadPoolExecutor(max_workers=3))
+    add_container_runtime_service(server, StepRegistry({"example.step": handle}))
+    port = server.add_insecure_port("127.0.0.1:0")
+    server.start()
+    channel = grpc.insecure_channel(f"127.0.0.1:{port}")
+    client = ContainerClient(channel)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(client.execute, _invocation(), host_handler=host)
+            assert started.wait(1)
+            assert client.cancel("invocation-1") is True
+            with pytest.raises(ContainerRemoteError) as error:
+                result.result(timeout=1)
+            assert error.value.code is FailureCode.CANCELLED
+            assert finished.wait(1)
+    finally:
+        channel.close()
+        server.stop(0).wait()
+
+
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_real_grpc_host_callbacks_round_trip(asynchronous: bool) -> None:
     received: list[tuple[str, dict[str, Any]]] = []
