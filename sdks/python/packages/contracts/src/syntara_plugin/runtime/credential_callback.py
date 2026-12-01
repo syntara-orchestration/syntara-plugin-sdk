@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from threading import Event, Lock
 from typing import Any, NoReturn
-from weakref import finalize
+from weakref import finalize, ref
 
 from syntara_plugin.contracts import canonical_json_bytes
 
@@ -168,7 +168,16 @@ class CallbackCredentialProvider(_DeferredLogProvider):
         self._host_send = send_host
         self._host_lock = Lock()
         self._host_pending: dict[str, tuple[Event, list[container_pb2.HostResponse]]] = {}
-        self._public_toolbox = _new_toolbox(cancellation, invocation_id, self.request_host)
+        provider_ref = ref(self)
+
+        def request_host(operation: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+            provider = provider_ref()
+            if provider is None:
+                raise RuntimeError("Host operation is unavailable for this invocation.")
+            return provider.request_host(operation, payload)
+
+        host_call = request_host if send_host is not None else None
+        self._public_toolbox = _new_toolbox(cancellation, invocation_id, host_call)
         self._defer_log_finalization = False
         # One terminal event per invocation. The step's worker prepares its
         # event before log finalization; every terminal path claims through
