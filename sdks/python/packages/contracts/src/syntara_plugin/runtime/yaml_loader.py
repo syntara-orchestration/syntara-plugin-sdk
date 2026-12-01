@@ -87,9 +87,10 @@ def load_bounded_yaml(raw: bytes) -> Any:
     Raises ``YamlLimitError`` for a bound violation and ``yaml.YAMLError`` for
     syntax, duplicate-key, unsupported-tag, and invalid tagged-value errors.
     PyYAML's safe constructors raise plain ``ValueError``, ``KeyError``,
-    ``AttributeError``, or ``OverflowError`` for values such as ``!!bool
-    maybe`` or very long sexagesimal floats; those become a
-    ``ConstructorError`` so callers handle one parse-error type.
+    ``AttributeError``, ``OverflowError``, or ``IndexError`` for values such
+    as ``!!bool maybe``, very long sexagesimal floats, or empty ``!!int``
+    scalars; those become a ``ConstructorError`` so callers handle one
+    parse-error type.
 
     The size of ``raw`` is the caller's to bound: only the structural limits
     are enforced here. An empty or comment-only document parses to ``None``,
@@ -102,7 +103,7 @@ def load_bounded_yaml(raw: bytes) -> Any:
         return yaml.load(raw, Loader=UniqueKeyLoader)
     except RecursionError:
         raise YamlLimitError("document is nested too deeply to parse") from None
-    except (ValueError, KeyError, AttributeError, TypeError, OverflowError) as error:
+    except (ValueError, KeyError, AttributeError, TypeError, OverflowError, IndexError) as error:
         raise ConstructorError(
             None, None, f"cannot construct a value: {error}", None
         ) from error

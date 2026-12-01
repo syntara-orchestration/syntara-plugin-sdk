@@ -113,6 +113,8 @@ def test_deep_nesting_is_rejected_without_recursion_error() -> None:
         pytest.param(b"a: 2020-02-30\n", id="date-value-error"),
         pytest.param(b"a: !!int abc\n", id="int-value-error"),
         pytest.param(b"a: 1" + b":00" * 200 + b".5\n", id="sexagesimal-overflow-error"),
+        pytest.param(b'a: !!int ""\n', id="empty-int-index-error"),
+        pytest.param(b'a: !!float ""\n', id="empty-float-index-error"),
     ],
 )
 def test_invalid_tagged_values_are_yaml_errors(raw: bytes) -> None:

@@ -47,6 +47,8 @@ _REJECTED_SOURCES = {
     "invalid-timestamp": (b"a: !!timestamp nope\n", "not valid YAML"),
     "invalid-date": (b"a: 2020-02-30\n", "not valid YAML"),
     "sexagesimal-overflow": (b"a: 1" + b":00" * 200 + b".5\n", "not valid YAML"),
+    "empty-tagged-int": (b'a: !!int ""\n', "not valid YAML"),
+    "empty-tagged-float": (b'a: !!float ""\n', "not valid YAML"),
 }
 _JSON_CASES = ("alias", "deep-nesting", "oversized", "invalid-tagged-bool")
 
