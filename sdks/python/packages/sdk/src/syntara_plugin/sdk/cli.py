@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 import tempfile
 import textwrap
@@ -34,7 +35,7 @@ from syntara_plugin.contracts import (
     load_bundle,
     validate_runtime_binding,
 )
-from syntara_plugin.runtime.yaml_loader import UniqueKeyLoader
+from syntara_plugin.runtime.yaml_loader import YamlLimitError, load_bounded_yaml
 
 from .artifact import ArtifactBuildError, PluginArtifact, build_plugin_artifact
 from .artifact_archive import (
@@ -115,6 +116,9 @@ _RELEASE_PLUGIN_LABEL = "release plugin"
 _PLUGIN_ARCHIVE_LABEL = "plugin archive"
 _PLUGIN_DESCRIPTOR_LABEL = "plugin descriptor"
 _RUNTIME_BINDINGS_FILENAME = "runtime-bindings.yaml"
+_RUNTIME_BINDING_SOURCE_MAX_BYTES = 1_048_576
+_RUNTIME_BINDING_SOURCE_SIZE_ERROR = "RuntimeBinding source must be between 1 byte and 1 MiB"
+_MAX_YAML_ERROR_DETAIL = 512
 _SCHEMA_KEYWORD = "$schema"
 _SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
 _EXPECTED_BINDING_INDEX_DIGEST_ERROR = (
@@ -3130,18 +3134,53 @@ def _write_release_inventory(
 
 
 def _read_runtime_binding_source(path: Path) -> dict[str, Any]:
-    """Read one bounded YAML source document and reject duplicate keys."""
+    """Read one RuntimeBinding source under the compiler's bounded YAML policy."""
+    content = _read_runtime_binding_source_bytes(path)
     try:
-        content = path.expanduser().read_bytes()
+        value = load_bounded_yaml(content)
+    except YamlLimitError as error:
+        raise SettingsError(f"RuntimeBinding source {error}") from error
+    except yaml.YAMLError as error:
+        detail = str(error)
+        if len(detail) > _MAX_YAML_ERROR_DETAIL:
+            detail = detail[:_MAX_YAML_ERROR_DETAIL] + "..."
+        raise SettingsError(f"RuntimeBinding source is not valid YAML: {detail}") from error
+    return dict(_mapping(value, "RuntimeBinding source"))
+
+
+def _read_runtime_binding_source_bytes(path: Path) -> bytes:
+    """Read one non-empty regular file, at most one byte past the source limit.
+
+    ``O_NONBLOCK`` keeps a FIFO from blocking the open so it can be rejected
+    as a non-regular file; it has no effect on regular-file reads.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(path.expanduser(), flags)
     except OSError as error:
         raise SettingsError(f"could not read RuntimeBinding source {path}: {error}") from error
-    if not content or len(content) > 1_048_576:
-        raise SettingsError("RuntimeBinding source must be between 1 byte and 1 MiB")
     try:
-        value = yaml.load(content, Loader=UniqueKeyLoader)
-    except yaml.YAMLError as error:
-        raise SettingsError(f"RuntimeBinding source is not valid YAML: {error}") from error
-    return dict(_mapping(value, "RuntimeBinding source"))
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise SettingsError(f"RuntimeBinding source {path} must be a regular file")
+        if metadata.st_size > _RUNTIME_BINDING_SOURCE_MAX_BYTES:
+            raise SettingsError(_RUNTIME_BINDING_SOURCE_SIZE_ERROR)
+        chunks: list[bytes] = []
+        remaining = _RUNTIME_BINDING_SOURCE_MAX_BYTES + 1
+        while remaining:
+            chunk = os.read(descriptor, min(64 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError as error:
+        raise SettingsError(f"could not read RuntimeBinding source {path}: {error}") from error
+    finally:
+        os.close(descriptor)
+    content = b"".join(chunks)
+    if not content or len(content) > _RUNTIME_BINDING_SOURCE_MAX_BYTES:
+        raise SettingsError(_RUNTIME_BINDING_SOURCE_SIZE_ERROR)
+    return content
 
 
 def _decode_json_object(content: bytes, label: str) -> dict[str, Any]:

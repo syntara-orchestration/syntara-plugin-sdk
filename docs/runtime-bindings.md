@@ -62,7 +62,9 @@ use their own.
 `runtime-bindings.yaml` is an author-maintained source manifest. It lists the
 image choices presented to workflow authors. Each option uses either a
 `buildTarget` that the SDK builds locally or an existing immutable image
-`reference`:
+`reference`. The SDK reads it with bounded YAML parsing: one regular file of at
+most 1 MiB, unique mapping keys, no YAML anchors or aliases, and at most 100
+nesting levels and 10,000 nodes:
 
 ```yaml
 apiVersion: syntara.io/v1alpha1
