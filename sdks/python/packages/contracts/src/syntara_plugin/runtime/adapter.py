@@ -316,6 +316,13 @@ def _conditional_schema_members(
                         branch, root_schema, seen_references, resource
                     )
                 )
+    negated = schema.get("not")
+    if isinstance(negated, Mapping):
+        members.update(
+            _conditional_schema_members(
+                negated, root_schema, seen_references, resource
+            )
+        )
     return members
 
 
@@ -489,6 +496,15 @@ def _conditional_selector_presence_schema(
             ]
             if branch_schemas:
                 parts.append({keyword: branch_schemas})
+    negated = schema.get("not")
+    if isinstance(negated, Mapping):
+        negated_selectors = _conditional_selector_presence_schema(
+            negated, root_schema, seen_references, resource
+        )
+        if negated_selectors is not None:
+            # Negation can determine which branch applies, but its selector
+            # fields still need to be present to make a partial unambiguous.
+            parts.append(negated_selectors)
     if len(parts) == 1:
         return parts[0]
     if parts:

@@ -125,9 +125,10 @@ confidentiality (mutual TLS in production). See
 The language-neutral
 [`runtime-partial-result-schema-validation.json`](fixtures/runtime-partial-result-schema-validation.json)
 fixture defines how every SDK validates partial data against an output schema.
-It covers nested anchor references, conditional discriminators, incomplete
-`oneOf` branches, alternative selectors in conditional `anyOf` clauses, full
-array constraints, dependent-schema triggers, and the empty final marker. See
+It covers nested anchor references, conditional discriminators including
+negated conditions, incomplete `oneOf` branches, alternative selectors in
+conditional `anyOf` clauses, full array constraints, dependent-schema triggers,
+and the empty final marker. See
 [partial-result progress](../docs/partial-result-progress.md) for the normative
 validation rules.
 

@@ -319,6 +319,58 @@
       },
       "partialResult": {"isLast": false, "data": {"kind": "job", "jobId": 123}},
       "valid": false
+    },
+    {
+      "name": "negated-conditional-branch-fields-require-the-selector",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "if": {
+          "not": {
+            "required": ["mode"],
+            "properties": {"mode": {"const": "job"}}
+          }
+        },
+        "then": {
+          "required": ["message"],
+          "properties": {"message": {"type": "string"}}
+        },
+        "else": {
+          "required": ["mode", "jobId"],
+          "properties": {
+            "mode": {"const": "job"},
+            "jobId": {"type": "string"}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"jobId": 123}},
+      "valid": false
+    },
+    {
+      "name": "negated-conditional-fields-are-checked-with-the-selector",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "if": {
+          "not": {
+            "required": ["mode"],
+            "properties": {"mode": {"const": "job"}}
+          }
+        },
+        "then": {
+          "required": ["message"],
+          "properties": {"message": {"type": "string"}}
+        },
+        "else": {
+          "required": ["mode", "jobId"],
+          "properties": {
+            "mode": {"const": "job"},
+            "jobId": {"type": "string"}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"mode": "job", "jobId": "job-123"}},
+      "valid": true
     }
   ]
 }
