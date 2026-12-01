@@ -496,6 +496,38 @@ def _conditional_selector_presence_schema(
     return None
 
 
+def _dependent_schema_partial_guards(
+    schema: Mapping[str, Any],
+    root_schema: Mapping[str, Any],
+    resource_root: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Require dependency triggers when their schemas govern supplied fields."""
+
+    dependent_schemas = schema.get("dependentSchemas")
+    if not isinstance(dependent_schemas, Mapping):
+        return []
+    guards = []
+    for trigger, dependent_schema in dependent_schemas.items():
+        if not isinstance(trigger, str):
+            continue
+        members = _conditional_schema_members(
+            dependent_schema, root_schema, resource_root=resource_root
+        )
+        members.discard(trigger)
+        if not members:
+            continue
+        dependent_field_present = {
+            "anyOf": [{"required": [name]} for name in sorted(members)]
+        }
+        guards.append({
+            "anyOf": [
+                {"not": dependent_field_present},
+                {"required": [trigger]},
+            ]
+        })
+    return guards
+
+
 def _attach_partial_resource_definitions(
     partial: Any,
     resource: Mapping[str, Any],
@@ -812,10 +844,13 @@ def _partial_schema(
                 resource,
             )
     conditional_guard = _conditional_partial_guard(schema, root, resource)
+    guards = _dependent_schema_partial_guards(schema, root, resource)
     if conditional_guard is not None:
+        guards.append(conditional_guard)
+    if guards:
         constraints = partial.setdefault("allOf", [])
         if isinstance(constraints, list):
-            constraints.append(conditional_guard)
+            constraints.extend(guards)
     if schema is resource:
         _attach_partial_resource_definitions(partial, resource, partial_defs)
     return partial

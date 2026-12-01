@@ -41,7 +41,8 @@ covered by
 - Local JSON Pointer references and `$anchor` references are resolved before
   applying those rules. Conditional schemas require a discriminator when a
   partial includes branch-specific properties; an `anyOf` condition accepts
-  any one of its selector alternatives.
+  any one of its selector alternatives. A `dependentSchemas` trigger is
+  required when the partial includes a field governed by that dependency.
 - Supplied arrays remain complete values and must satisfy all their array
   constraints, including item schemas and length constraints.
 - For object-valued `oneOf` alternatives, partial validation uses `anyOf` so

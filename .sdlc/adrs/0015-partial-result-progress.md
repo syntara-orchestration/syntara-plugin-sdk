@@ -20,7 +20,8 @@ canonical encoding limited to 16384 bytes. Shared partial-schema conformance
 fixtures define the cross-language validation rules: object completeness
 constraints are relaxed, supplied properties retain their schemas, local
 pointer and anchor references are resolved, conditional branch fields require
-their discriminator, and supplied arrays retain all constraints. Incomplete
+their discriminator, dependent-schema fields require their trigger, and
+supplied arrays retain all constraints. Incomplete
 object-valued `oneOf` branches are treated as `anyOf` for partial validation,
 so a partial may match multiple branches; terminal output still uses the
 unmodified schema. An empty object with `isLast: true` is a no-data signal and

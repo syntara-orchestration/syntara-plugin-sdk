@@ -127,7 +127,7 @@ The language-neutral
 fixture defines how every SDK validates partial data against an output schema.
 It covers nested anchor references, conditional discriminators, incomplete
 `oneOf` branches, alternative selectors in conditional `anyOf` clauses, full
-array constraints, and the empty final marker. See
+array constraints, dependent-schema triggers, and the empty final marker. See
 [partial-result progress](../docs/partial-result-progress.md) for the normative
 validation rules.
 

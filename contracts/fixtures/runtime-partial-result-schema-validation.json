@@ -274,6 +274,51 @@
       },
       "partialResult": {"isLast": false, "data": {"job": "job-123"}},
       "valid": false
+    },
+    {
+      "name": "dependent-schema-fields-require-their-trigger",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["kind"],
+        "dependentSchemas": {
+          "kind": {
+            "properties": {"jobId": {"type": "string"}}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"jobId": 123}},
+      "valid": false
+    },
+    {
+      "name": "dependent-schema-fields-are-validated-with-their-trigger",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["kind"],
+        "dependentSchemas": {
+          "kind": {
+            "properties": {"jobId": {"type": "string"}}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"kind": "job", "jobId": "job-123"}},
+      "valid": true
+    },
+    {
+      "name": "dependent-schema-field-values-remain-constrained",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["kind"],
+        "dependentSchemas": {
+          "kind": {
+            "properties": {"jobId": {"type": "string"}}
+          }
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"kind": "job", "jobId": 123}},
+      "valid": false
     }
   ]
 }
