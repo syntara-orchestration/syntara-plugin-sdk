@@ -98,6 +98,10 @@ class ExecutionContext:
         object.__setattr__(context, "_toolbox", self._toolbox)
         scope = _CredentialScope(names, self._provider, schemas)
         object.__setattr__(context, "_credential_scope", scope)
+        reporter = self._partial_result_reporter
+        set_credential_scanner = getattr(reporter, "set_credential_scanner", None)
+        if callable(set_credential_scanner):
+            set_credential_scanner(scope._scan_partial_result)
         scope_ref = ref(scope)
 
         def scan(value: Any) -> bool:

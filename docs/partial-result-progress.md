@@ -39,8 +39,9 @@ covered by
   `minProperties`, and `dependentRequired` constraints, while supplied
   properties and their values remain subject to their declared schemas.
 - Local JSON Pointer references and `$anchor` references are resolved before
-  applying those rules. Conditional schemas require the discriminator when a
-  partial includes branch-specific properties.
+  applying those rules. Conditional schemas require a discriminator when a
+  partial includes branch-specific properties; an `anyOf` condition accepts
+  any one of its selector alternatives.
 - Supplied arrays remain complete values and must satisfy all their array
   constraints, including item schemas and length constraints.
 - For object-valued `oneOf` alternatives, partial validation uses `anyOf` so
@@ -53,8 +54,11 @@ covered by
 Each `data` object may have at most 32 top-level properties; its canonical
 UTF-8 encoding must be no larger than 16 KiB. If a step has no partial data,
 send `{}` with `is_last=True` to let the host stop waiting for updates. Do not
-include credentials or other secrets. Local SDK progress callbacks recursively
-scrub known input and credential values.
+include credentials or other secrets. Before emission, the container runtime
+screens the bounded JSON snapshot against credentials read during the
+invocation; a match or incomplete safety scan prevents publication and fails
+the invocation. Local SDK progress callbacks also recursively scrub known
+input and credential values.
 
 For example, a step with no partial data can send this final progress event:
 

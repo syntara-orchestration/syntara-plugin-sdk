@@ -126,7 +126,8 @@ The language-neutral
 [`runtime-partial-result-schema-validation.json`](fixtures/runtime-partial-result-schema-validation.json)
 fixture defines how every SDK validates partial data against an output schema.
 It covers nested anchor references, conditional discriminators, incomplete
-`oneOf` branches, full array constraints, and the empty final marker. See
+`oneOf` branches, alternative selectors in conditional `anyOf` clauses, full
+array constraints, and the empty final marker. See
 [partial-result progress](../docs/partial-result-progress.md) for the normative
 validation rules.
 

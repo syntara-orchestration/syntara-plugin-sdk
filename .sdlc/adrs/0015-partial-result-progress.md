@@ -36,7 +36,10 @@ partial-result progress after its final marker and all progress after a terminal
 event. Execution Plane callback delivery is best-effort; downstream consumers
 must tolerate missing, duplicate, or late delivery. The Execution Plane owns
 correlation and forwarding to Syntara; this ABI does not define a Syntara
-callback envelope.
+callback envelope. Before a partial snapshot is emitted, the container runtime
+screens the bounded JSON snapshot against credentials read during the
+invocation. A detected credential or incomplete scan prevents publication and
+fails the invocation.
 
 The container ABI advances to `syntara.container/v1alpha2`. The partial-result
 structure requires host support to expose its contents and final-update marker,

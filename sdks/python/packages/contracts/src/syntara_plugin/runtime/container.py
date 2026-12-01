@@ -33,7 +33,11 @@ from syntara_plugin.contracts import (
 
 from .abi import _PROVIDER_CODE, CONTAINER_ABI, ContainerInvocationError, FailureCode
 from .credential_callback import CallbackCredentialProvider, _invalid_constant, _unique_members
-from .credentials import CredentialAccessError, CredentialProvider
+from .credentials import (
+    CredentialAccessError,
+    CredentialProvider,
+    _CredentialScanStatus,
+)
 from .execution import StepExecutionError
 from .outcome import (
     MAX_MESSAGE_LENGTH,
@@ -676,6 +680,7 @@ class _PartialResultReporter:
         self._closed = False
         self._is_last = False
         self._validator: Callable[[Mapping[str, Any]], None] | None = None
+        self._credential_scanner: Callable[[Mapping[str, Any]], _CredentialScanStatus | None] | None = None
 
     def set_validator(self, validator: Callable[[Mapping[str, Any]], None]) -> None:
         """Attach the installed output-schema check before step execution."""
@@ -686,6 +691,19 @@ class _PartialResultReporter:
             if self._sequence:
                 raise RuntimeError("partial-result validation must be configured before reporting")
             self._validator = validator
+
+    def set_credential_scanner(
+        self,
+        scanner: Callable[[Mapping[str, Any]], _CredentialScanStatus | None],
+    ) -> None:
+        """Attach the invocation's credential-output check before step execution."""
+
+        with self._lock:
+            if self._closed:
+                return
+            if self._sequence:
+                raise RuntimeError("credential scanning must be configured before reporting")
+            self._credential_scanner = scanner
 
     def __call__(self, data: Mapping[str, Any], is_last: bool = False) -> None:
         with self._lock:
@@ -699,6 +717,14 @@ class _PartialResultReporter:
             # An empty final marker signals that no further partial data is
             # available; it is not a partial value constrained by the result
             # schema.
+            if self._credential_scanner is not None:
+                scan_status = self._credential_scanner(snapshot)
+                if scan_status is None:
+                    return
+                if scan_status is _CredentialScanStatus.LIMIT_EXCEEDED:
+                    raise ValueError("partial result could not pass credential safety checks")
+                if scan_status is _CredentialScanStatus.SECRET_FOUND:
+                    raise ValueError("partial result contains credential data")
             if self._validator is not None and not (is_last and not snapshot):
                 self._validator(snapshot)
             self._sequence += 1

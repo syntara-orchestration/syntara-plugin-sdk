@@ -228,6 +228,52 @@
       },
       "partialResult": {"isLast": false, "data": {"items": ["one"]}},
       "valid": false
+    },
+    {
+      "name": "conditional-any-of-selector-allows-either-discriminator",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "if": {
+          "anyOf": [
+            {"required": ["mode"]},
+            {"required": ["legacy_mode"]}
+          ]
+        },
+        "then": {
+          "required": ["job"],
+          "properties": {"job": {"type": "string"}}
+        },
+        "else": {
+          "required": ["message"],
+          "properties": {"message": {"type": "string"}}
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"mode": "job", "job": "job-123"}},
+      "valid": true
+    },
+    {
+      "name": "conditional-any-of-selector-is-still-required-for-branch-fields",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "if": {
+          "anyOf": [
+            {"required": ["mode"]},
+            {"required": ["legacy_mode"]}
+          ]
+        },
+        "then": {
+          "required": ["job"],
+          "properties": {"job": {"type": "string"}}
+        },
+        "else": {
+          "required": ["message"],
+          "properties": {"message": {"type": "string"}}
+        }
+      },
+      "partialResult": {"isLast": false, "data": {"job": "job-123"}},
+      "valid": false
     }
   ]
 }

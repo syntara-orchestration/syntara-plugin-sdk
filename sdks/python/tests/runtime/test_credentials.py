@@ -44,7 +44,10 @@ from syntara_plugin.runtime import (
     container_step_for_binding,
     invoke,
 )
-from syntara_plugin.runtime.container import _request_from_invocation
+from syntara_plugin.runtime.container import (
+    _new_partial_result_reporter,
+    _request_from_invocation,
+)
 from syntara_plugin.runtime.protocol import container_pb2, container_pb2_grpc
 from syntara_plugin.testing import build_execution_context, invoke_step, invoke_step_in_container
 
@@ -962,6 +965,49 @@ def test_fingerprint_count_limit_is_reported_separately_from_leaks(
     )
     assert scope.contains_secret({"result": "safe"})
     scope.close()
+
+
+def test_partial_results_are_screened_for_read_credentials() -> None:
+    emitted: list[container_pb2.ExecutionEvent] = []
+    reporter = _new_partial_result_reporter("invocation-1", emitted.append)
+    context = ExecutionContext(
+        invocation_id="invocation-1",
+        credential_provider=_FakeProvider({"token": _SECRET}),
+        _partial_result_reporter=reporter,
+    )._with_credentials((_NAME,))
+    scope = context._credential_scope
+    assert scope is not None
+    try:
+        context.credential(_NAME).read()
+        with pytest.raises(ValueError, match="contains credential data"):
+            context.report_partial_result({"status": _SECRET})
+        assert emitted == []
+    finally:
+        scope.close()
+        reporter.close()
+
+
+def test_partial_result_credential_scan_limit_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[container_pb2.ExecutionEvent] = []
+    reporter = _new_partial_result_reporter("invocation-1", emitted.append)
+    context = ExecutionContext(
+        invocation_id="invocation-1",
+        credential_provider=_FakeProvider({"token": _SECRET}),
+        _partial_result_reporter=reporter,
+    )._with_credentials((_NAME,))
+    scope = context._credential_scope
+    assert scope is not None
+    try:
+        context.credential(_NAME).read()
+        monkeypatch.setattr(credentials_module, "_MAX_SCAN_WORK", 1)
+        with pytest.raises(ValueError, match="could not pass credential safety checks"):
+            context.report_partial_result({"status": "safe"})
+        assert emitted == []
+    finally:
+        scope.close()
+        reporter.close()
 
 
 def test_large_credential_reports_scan_limit_in_direct_and_container_modes(

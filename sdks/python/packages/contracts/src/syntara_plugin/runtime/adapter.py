@@ -430,8 +430,70 @@ def _conditional_partial_guard(
             "anyOf": [{"required": [name]} for name in sorted(branch_members)]
         }
     }
-    selector_present = {"required": sorted(selectors)}
+    selector_present = _conditional_selector_presence_schema(
+        condition, root_schema, resource_root=resource_root
+    ) or {"required": sorted(selectors)}
     return {"anyOf": [branch_field_present, selector_present]}
+
+
+def _conditional_selector_presence_schema(
+    schema: Any,
+    root_schema: Mapping[str, Any],
+    seen_references: frozenset[tuple[int, str]] = frozenset(),
+    resource_root: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Keep conditional selector alternatives when requiring a partial discriminator."""
+
+    if not isinstance(schema, Mapping):
+        return None
+    resource = _schema_resource(schema, resource_root or root_schema)
+    reference = schema.get("$ref")
+    if isinstance(reference, str):
+        reference_key = (id(resource), reference)
+        if reference_key not in seen_references:
+            target = _resolve_local_schema(root_schema, reference, resource)
+            if isinstance(target, Mapping):
+                referenced = _conditional_selector_presence_schema(
+                    target, root_schema, seen_references | {reference_key}, resource
+                )
+                siblings = _conditional_selector_presence_schema(
+                    {key: value for key, value in schema.items() if key != "$ref"},
+                    root_schema,
+                    seen_references,
+                    resource,
+                )
+                parts = [part for part in (referenced, siblings) if part is not None]
+                if len(parts) == 1:
+                    return parts[0]
+                if parts:
+                    return {"allOf": parts}
+
+    selector_names = {
+        name for name in schema.get("required", []) if isinstance(name, str)
+    }
+    properties = schema.get("properties")
+    if isinstance(properties, Mapping):
+        selector_names.update(name for name in properties if isinstance(name, str))
+    parts: list[dict[str, Any]] = []
+    if selector_names:
+        parts.append({"required": sorted(selector_names)})
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        branches = schema.get(keyword)
+        if isinstance(branches, list):
+            branch_schemas = [
+                branch_schema
+                for branch in branches
+                if (branch_schema := _conditional_selector_presence_schema(
+                    branch, root_schema, seen_references, resource
+                )) is not None
+            ]
+            if branch_schemas:
+                parts.append({keyword: branch_schemas})
+    if len(parts) == 1:
+        return parts[0]
+    if parts:
+        return {"allOf": parts}
+    return None
 
 
 def _attach_partial_resource_definitions(
