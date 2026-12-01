@@ -130,6 +130,24 @@ def test_build_rejects_sources_before_building_images(
     assert not (workspace / "dist").exists()
 
 
+def test_inspect_keeps_oversized_sources_bounded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The compile fallback enforces the same 1 MiB cap on oversized sources."""
+
+    source = tmp_path / "runtime-bindings.yaml"
+    source.write_bytes(b"kind: RuntimeBinding\n#" + b"x" * (2 * _MAX_SOURCE_BYTES))
+
+    code = main(["inspect", str(source)])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "DOCUMENT_TOO_LARGE" in captured.err
+    assert "1048576" in captured.err
+    assert "Traceback" not in captured.err
+    assert len(captured.err) < 2048
+
+
 def test_byte_limit_boundary(tmp_path: Path) -> None:
     source = tmp_path / "runtime-bindings.yaml"
     source.write_bytes(_padded_source(_MAX_SOURCE_BYTES))
