@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import json
 from contextlib import nullcontext
 from pathlib import Path
@@ -643,7 +644,7 @@ def test_validate_reports_structured_runtime_binding_diagnostics(tmp_path: Path,
     binding_path = workspace / "runtime-bindings.yaml"
     binding = yaml.safe_load(binding_path.read_text(encoding="utf-8"))
     options = binding["spec"]["workloads"]["python"]["options"]
-    options.append(dict(options[0]))
+    options.append(copy.deepcopy(options[0]))
     binding_path.write_text(yaml.safe_dump(binding, sort_keys=False), encoding="utf-8")
 
     assert main(["validate", str(workspace / "plugin.yaml"), "--runtime-bindings", str(binding_path), "--json"]) == 1
