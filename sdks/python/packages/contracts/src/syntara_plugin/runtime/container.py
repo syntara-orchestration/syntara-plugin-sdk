@@ -1170,34 +1170,46 @@ class _CredentialRequestBridge:
                 parse_constant=_invalid_constant,
                 object_pairs_hook=_unique_members,
             )
-            if type(payload) is not dict or self._host_handler is None:
-                raise HostOperationError("permission_denied", "Host operation is unavailable.")
-            context = HostOperationRequestContext(
-                invocation_id=self._invocation_id,
-                request_id=request.request_id,
-                operation=request.operation,
-                payload=payload,
-                cancellation=self._cancellation,
-                deadline=self._deadline,
-            )
-            result = dict(self._host_handler(context))
-            encoded = canonical_json_bytes(result)
-            if len(encoded) > 512 * 1024:
-                raise HostOperationError(
-                    "resource_exhausted", "Host operation response exceeds the limit."
-                )
-            response.result_json = encoded
-        except HostOperationError as error:
-            response.error.code = error.code
-            response.error.message = str(error)
-            response.error.outcome_unknown = error.outcome_unknown
         except (TypeError, ValueError, RecursionError):
             response.error.code = "invalid_request"
             response.error.message = "Host operation payload is invalid."
-        except Exception:
-            response.error.code = "upstream_failed"
-            response.error.message = "Host operation failed."
-            response.error.outcome_unknown = True
+        else:
+            if type(payload) is not dict:
+                response.error.code = "invalid_request"
+                response.error.message = "Host operation payload is invalid."
+            elif self._host_handler is None:
+                response.error.code = "permission_denied"
+                response.error.message = "Host operation is unavailable."
+            else:
+                context = HostOperationRequestContext(
+                    invocation_id=self._invocation_id,
+                    request_id=request.request_id,
+                    operation=request.operation,
+                    payload=payload,
+                    cancellation=self._cancellation,
+                    deadline=self._deadline,
+                )
+                try:
+                    result = dict(self._host_handler(context))
+                    encoded = canonical_json_bytes(result)
+                    if len(encoded) > 512 * 1024:
+                        raise HostOperationError(
+                            "resource_exhausted",
+                            "Host operation response exceeds the limit.",
+                            outcome_unknown=True,
+                        )
+                    response.result_json = encoded
+                except HostOperationError as error:
+                    response.error.code = error.code
+                    response.error.message = str(error)
+                    response.error.outcome_unknown = error.outcome_unknown
+                except Exception:
+                    # The host callback may already have performed the operation.
+                    # Handler and response-encoding failures therefore cannot be
+                    # reported as certain malformed workload requests.
+                    response.error.code = "upstream_failed"
+                    response.error.message = "Host operation failed."
+                    response.error.outcome_unknown = True
         with self._lock:
             if self._active.is_set() and not self._cancellation.is_set():
                 self._outgoing.put(container_pb2.ExecuteClientMessage(host_response=response))
