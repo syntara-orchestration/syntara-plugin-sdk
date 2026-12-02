@@ -53,7 +53,8 @@ from .toolbox import HostOperationError, _take_log_batch
 
 _IDENTITY = re.compile(r"^[A-Za-z0-9._:-]{1,256}$")
 _OUTPUT_SCHEMA_DIGEST = re.compile(r"^sha256:[a-f0-9]{64}$")
-_MAX_JSON_BYTES = 1_048_576
+_MAX_INPUT_JSON_BYTES = 1_048_576
+_MAX_OUTPUT_JSON_BYTES = 2_000_000
 MAX_PARTIAL_RESULT_BYTES = 16_384
 MAX_PARTIAL_RESULT_PROPERTIES = 32
 _MAX_TIMEOUT_SECONDS = 86_400
@@ -1925,7 +1926,8 @@ def _execution_deadline(invocation: ContainerInvocation, timeout_seconds: float 
 
 
 def _decode_json_object(value: bytes, field_name: str) -> dict[str, Any]:
-    if len(value) > _MAX_JSON_BYTES:
+    max_bytes = _MAX_OUTPUT_JSON_BYTES if field_name == "output" else _MAX_INPUT_JSON_BYTES
+    if len(value) > max_bytes:
         raise ContainerInvocationError(
             FailureCode.INVALID_INPUT,
             f"The {field_name} payload is too large.",
@@ -1980,7 +1982,8 @@ def _encode_json_object(value: Mapping[str, Any], field_name: str) -> bytes:
         encoded = canonical_json_bytes(_thaw_json_document(value))
     except (TypeError, ValueError):
         raise ValueError(f"{field_name} must contain JSON-compatible values") from None
-    if len(encoded) > _MAX_JSON_BYTES:
+    max_bytes = _MAX_OUTPUT_JSON_BYTES if field_name == "output" else _MAX_INPUT_JSON_BYTES
+    if len(encoded) > max_bytes:
         raise ValueError(f"{field_name} payload is too large")
     return encoded
 

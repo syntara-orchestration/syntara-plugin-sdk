@@ -148,7 +148,7 @@ class HugeOutput(BaseModel):
 
 class HugeStep(ActionStep[EchoInput, HugeOutput]):
     def run(self, inputs: EchoInput, context: Any) -> HugeOutput:
-        return HugeOutput(data="x" * 1_048_577)
+        return HugeOutput(data="x" * 2_000_001)
 
 
 class RecordingObjectStore:
@@ -917,7 +917,7 @@ def test_wrapper_output_on_a_deliberate_failure_uses_transport_externalization()
             message="The upstream service rejected the request.",
             retryable=True,
         ),
-        result={"details": "x" * 1_048_577},
+        result={"details": "x" * 2_000_001},
     )
 
     result = _container_result(wrapper, _expected_digest(), canonical_json_digest(error_result_schema()), store)
@@ -1037,7 +1037,7 @@ def test_oversized_output_round_trips_as_a_reference_over_grpc() -> None:
     assert result.status_code == 0
     assert result.output is None
     assert result.object_reference == "object-store:huge-1"
-    assert wrapper == StandardOutputWrapper.success({"data": "x" * 1_048_577})
+    assert wrapper == StandardOutputWrapper.success({"data": "x" * 2_000_001})
 
 
 @pytest.mark.parametrize(

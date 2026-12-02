@@ -84,7 +84,7 @@ outcome = invoke_step(binding, {"title": "Broken build"}, context=ctx)
   boundaries apply only to the container helper:
   a preset `cancelled` context is not transported (the container path delivers
   cancellation through the transport), and business results above the
-  container ABI's inline bound (1 MiB) are externalized only when an object
+  container ABI's inline bound (2,000,000 bytes) are externalized only when an object
   store is configured. Test pre-cancelled contexts and oversized outputs with
   the adapter-specific tests.
 - Both accept a `StepBinding`, a step type class or instance, or a
