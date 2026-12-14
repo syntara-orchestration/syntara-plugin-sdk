@@ -173,7 +173,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: ./.github/workflows/sast-snyk.yml
+    uses: $/.github/workflows/sast-snyk.yml
     secrets:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
 
@@ -182,7 +182,7 @@ jobs:
       contents: read
       pull-requests: read
       security-events: write
-    uses: ./.github/workflows/sca-snyk.yml
+    uses: $/.github/workflows/sca-snyk.yml
     secrets:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
 

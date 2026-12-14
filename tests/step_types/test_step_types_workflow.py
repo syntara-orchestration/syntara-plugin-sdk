@@ -171,7 +171,7 @@ def test_required_checks_gate_covers_every_job_with_native_dependencies() -> Non
 def test_snyk_checks_run_as_reusable_ci_jobs_only() -> None:
     workflow = yaml.safe_load(CI.read_text(encoding="utf-8"))
     for job, filename in (("snyk-sast", "sast-snyk.yml"), ("snyk-sca", "sca-snyk.yml")):
-        assert workflow["jobs"][job]["uses"] == f"./.github/workflows/{filename}"
+        assert workflow["jobs"][job]["uses"] == f"$/.github/workflows/{filename}"
         called = yaml.safe_load((WORKFLOWS / filename).read_text(encoding="utf-8"))
         triggers = called[True]
         assert "workflow_call" in triggers
