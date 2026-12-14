@@ -39,9 +39,8 @@ def _assert_text_contract(
     """Report all missing and forbidden fragments in a generated artifact."""
     missing = [fragment for fragment in contains if fragment not in text]
     unexpected = [fragment for fragment in excludes if fragment in text]
-    assert not missing and not unexpected, (
-        f"missing fragments: {missing}; unexpected fragments: {unexpected}"
-    )
+    if missing or unexpected:
+        pytest.fail(f"missing fragments: {missing}; unexpected fragments: {unexpected}")
 
 
 def _certificate_text(path: Path) -> str:
@@ -190,8 +189,9 @@ def test_direct_runtime_uses_mtls_and_rejects_unauthenticated_clients(tmp_path):
         assert ContainerClient(trusted_channel).health(timeout_seconds=5) == (
             "compat.health.v1",
         )
+        unauthenticated_client = ContainerClient(unauthenticated_channel)
         with pytest.raises(ContainerRemoteError):
-            ContainerClient(unauthenticated_channel).health(timeout_seconds=5)
+            unauthenticated_client.health(timeout_seconds=5)
     finally:
         if trusted_channel is not None:
             trusted_channel.close()
