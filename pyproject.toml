@@ -12,12 +12,12 @@ syntara-plugin-sdk = { workspace = true }
 
 [dependency-groups]
 dev = [
-  "hatchling==1.32.4",
+  "hatchling==1.33.0",
   "pytest>=8.0",
   "jsonschema>=4.23",
   "opentelemetry-sdk>=1.39.1,<2",
-  "grpcio-tools==1.78.0",
-  "pre-commit==4.6.2",
+  "grpcio-tools==1.86.0",
+  "pre-commit==4.7.0",
   "ruff>=0.1",
   "twine==7.0.0",
 ]
