@@ -30,6 +30,29 @@ def _load(name: str):
     return module
 
 
+def _assert_text_contract(
+    text: str,
+    *,
+    contains: tuple[str, ...] = (),
+    excludes: tuple[str, ...] = (),
+) -> None:
+    """Report all missing and forbidden fragments in a generated artifact."""
+    missing = [fragment for fragment in contains if fragment not in text]
+    unexpected = [fragment for fragment in excludes if fragment in text]
+    assert not missing and not unexpected, (
+        f"missing fragments: {missing}; unexpected fragments: {unexpected}"
+    )
+
+
+def _certificate_text(path: Path) -> str:
+    return subprocess.run(
+        ["openssl", "x509", "-in", str(path), "-noout", "-text"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
 def test_image_context_derives_resolved_bindings_and_avoids_checkout_build_hooks(
     tmp_path, monkeypatch
 ):
@@ -65,29 +88,29 @@ def test_image_context_derives_resolved_bindings_and_avoids_checkout_build_hooks
         context
         / "projects/syntara_plugin/src/syntara_plugin/contracts/schemas/v1alpha1/plugin.schema.json"
     ).is_file()
-    assert (
-        "SYNTARA_RESOLVED_EXECUTION=/opt/syntara/resolved.json"
-        in (context / "Containerfile").read_text()
-    )
     containerfile = (context / "Containerfile").read_text()
-    assert "pip download --only-binary :all: --require-hashes" in containerfile
-    assert "pip install --no-index --find-links /tmp/deps --require-hashes" in containerfile
-    assert "pip install --no-index --no-deps /wheels/*.whl" in containerfile
-    assert "pip check" in containerfile
-    assert "SYNTARA_RUNTIME_GRPC_ADDRESS=127.0.0.1:50051" in containerfile
-    assert "COPY certificates/ /opt/syntara/certificates/" in containerfile
-    assert "SYNTARA_RUNTIME_GRPC_TLS_CERT=/opt/syntara/certificates/server.crt" in containerfile
-    assert "SYNTARA_RUNTIME_GRPC_TLS_KEY=/opt/syntara/certificates/server.key" in containerfile
-    assert (
-        "SYNTARA_RUNTIME_GRPC_TLS_CLIENT_CA=/opt/syntara/certificates/client-ca.crt"
-        in containerfile
+    _assert_text_contract(
+        containerfile,
+        contains=(
+            "SYNTARA_RESOLVED_EXECUTION=/opt/syntara/resolved.json",
+            "pip download --only-binary :all: --require-hashes",
+            "pip install --no-index --find-links /tmp/deps --require-hashes",
+            "pip install --no-index --no-deps /wheels/*.whl",
+            "pip check",
+            "SYNTARA_RUNTIME_GRPC_ADDRESS=127.0.0.1:50051",
+            "COPY certificates/ /opt/syntara/certificates/",
+            "SYNTARA_RUNTIME_GRPC_TLS_CERT=/opt/syntara/certificates/server.crt",
+            "SYNTARA_RUNTIME_GRPC_TLS_KEY=/opt/syntara/certificates/server.key",
+            "SYNTARA_RUNTIME_GRPC_TLS_CLIENT_CA=/opt/syntara/certificates/client-ca.crt",
+            'ENTRYPOINT ["python3.12", "/opt/syntara/runtime_entrypoint.py"]',
+        ),
     )
-    assert 'ENTRYPOINT ["python3.12", "/opt/syntara/runtime_entrypoint.py"]' in containerfile
     assert (context / "runtime_entrypoint.py").is_file()
     assert not (context / "tls_bridge.py").exists()
-    assert "from syntara_plugin.runtime.server import main" in (
-        context / "runtime_entrypoint.py"
-    ).read_text()
+    _assert_text_contract(
+        (context / "runtime_entrypoint.py").read_text(),
+        contains=("from syntara_plugin.runtime.server import main",),
+    )
 
 
 def _compat_health_result(_invocation: ContainerInvocation) -> ContainerResult:
@@ -99,32 +122,21 @@ def test_direct_runtime_uses_mtls_and_rejects_unauthenticated_clients(tmp_path):
     certificates = tmp_path / "certificates"
     certificates.mkdir()
     prepare_image._generate_tls_material(certificates)
-    server_certificate = subprocess.run(
-        ["openssl", "x509", "-in", str(certificates / "server.crt"), "-noout", "-text"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    client_certificate = subprocess.run(
-        ["openssl", "x509", "-in", str(certificates / "client.crt"), "-noout", "-text"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    ca_certificate = subprocess.run(
-        ["openssl", "x509", "-in", str(certificates / "client-ca.crt"), "-noout", "-text"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    assert "CA:FALSE" in server_certificate
-    assert "TLS Web Server Authentication" in server_certificate
-    assert "DNS:localhost, IP Address:127.0.0.1" in server_certificate
-    assert "CA:FALSE" in client_certificate
-    assert "TLS Web Client Authentication" in client_certificate
-    assert "DNS:localhost, IP Address:127.0.0.1" in client_certificate
-    assert "CA:TRUE" in ca_certificate
-    assert "Certificate Sign, CRL Sign" in ca_certificate
+    certificate_contracts = {
+        "server.crt": (
+            "CA:FALSE",
+            "TLS Web Server Authentication",
+            "DNS:localhost, IP Address:127.0.0.1",
+        ),
+        "client.crt": (
+            "CA:FALSE",
+            "TLS Web Client Authentication",
+            "DNS:localhost, IP Address:127.0.0.1",
+        ),
+        "client-ca.crt": ("CA:TRUE", "Certificate Sign, CRL Sign"),
+    }
+    for filename, expected in certificate_contracts.items():
+        _assert_text_contract(_certificate_text(certificates / filename), contains=expected)
     runtime_config = load_runtime_server_config(
         {
             "SYNTARA_RUNTIME_GRPC_ADDRESS": "127.0.0.1:50051",
@@ -134,10 +146,17 @@ def test_direct_runtime_uses_mtls_and_rejects_unauthenticated_clients(tmp_path):
         },
         config_path=Path(__file__).parents[2] / "examples/existing-step/runtime.json",
     )
-    assert runtime_config.address == "127.0.0.1:50051"
-    assert runtime_config.tls_certificate == certificates / "server.crt"
-    assert runtime_config.tls_key == certificates / "server.key"
-    assert runtime_config.tls_client_ca == certificates / "client-ca.crt"
+    assert {
+        "address": runtime_config.address,
+        "certificate": runtime_config.tls_certificate,
+        "key": runtime_config.tls_key,
+        "client_ca": runtime_config.tls_client_ca,
+    } == {
+        "address": "127.0.0.1:50051",
+        "certificate": certificates / "server.crt",
+        "key": certificates / "server.key",
+        "client_ca": certificates / "client-ca.crt",
+    }
 
     runtime = None
     trusted_channel = None
@@ -203,15 +222,20 @@ def test_ci_workflow_tracks_ep_devel_and_records_resolved_revision() -> None:
     assert 'EP_REVISION=$(git -C execution-plane rev-parse HEAD)' in workflow
 
 
-def test_compatibility_runtime_health_check_uses_fixture_mtls_credentials() -> None:
+def test_compatibility_runner_uses_fixture_mtls_and_ep_only_registration() -> None:
     script = (Path(__file__).with_name("run_compat.sh")).read_text()
-    assert "grpc.ssl_channel_credentials(" in script
-    assert 'grpc.secure_channel("127.0.0.1:50051", credentials)' in script
-    assert "grpc.insecure_channel" not in script
-    assert "compatibility bridge" not in script
-    assert '"client-ca.crt"' in script
-    assert '"client.key"' in script
-    assert '"client.crt"' in script
+    _assert_text_contract(
+        script,
+        contains=(
+            "grpc.ssl_channel_credentials(",
+            'grpc.secure_channel("127.0.0.1:50051", credentials)',
+            '"client-ca.crt"',
+            '"client.key"',
+            '"client.crt"',
+            "--register-cluster-directly",
+        ),
+        excludes=("grpc.insecure_channel", "compatibility bridge"),
+    )
 
 
 def test_credential_workload_context_stages_recipe_and_locked_image(tmp_path, monkeypatch):
