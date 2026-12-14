@@ -17,7 +17,7 @@ dev = [
   "jsonschema>=4.23",
   "opentelemetry-sdk>=1.39.1,<2",
   "grpcio-tools==1.78.0",
-  "pre-commit>=3.5",
+  "pre-commit==4.6.2",
   "ruff>=0.1",
   "twine==7.0.0",
 ]

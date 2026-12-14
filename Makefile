@@ -2,6 +2,7 @@
 
 install:
 	uv sync --locked --all-groups
+	uv run --no-sync --no-build pre-commit install --hook-type commit-msg
 
 test:
 	uv run --no-sync pytest sdks/python/tests examples tests/step_types tests/execution_plane/test_helpers.py tests/execution_plane/test_credential_workload.py -q
@@ -29,10 +30,10 @@ test-execution-plane:
 	bash tests/execution_plane/run_compat.sh
 
 lint:
-	uv run --no-sync pre-commit run ruff --all-files
+	uv run --no-sync --no-build pre-commit run ruff --all-files
 
 check:
-	uv run --no-sync pre-commit run --all-files
+	uv run --no-sync --no-build pre-commit run --all-files
 
 generate-container-protocol:
 	uv run --no-sync python -m grpc_tools.protoc \

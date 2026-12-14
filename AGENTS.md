@@ -38,6 +38,9 @@ for dependencies; regenerate the lockfile when dependency metadata changes.
 - `make lint` and `make check`: ruff through pre-commit
 - `make generate-container-protocol`: regenerate the protobuf bindings after a `.proto` change; generated `*_pb2*` files are never hand-edited
 
+## Commit messages and pull requests
+
+- Use Conventional Commits for commit messages and pull request titles: `type(scope): description`, with a lowercase type from `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, or `revert`.
 ## Ground rules
 
 - Ask the software engineer whenever the path is ambiguous; do not guess.
@@ -54,9 +57,7 @@ for dependencies; regenerate the lockfile when dependency metadata changes.
 - After a material change, review `README.md`, `contracts/`, `docs/`, and
   `.sdlc/` for needed updates, and report that review at handoff, including
   when nothing needed updating.
-- Ticket numbers never appear in PR titles, descriptions, or commit
-  subjects; the `AAP-XXXXX` key rides in the branch name
-  (`aap-101129-agent-guides` style) and nowhere else.
+- Ticket numbers never appear in PR titles or commit subjects. If work tracking is needed, use the plain issue key in the pull request description; never include an internal Jira URL.
 
 ## Work categories
 

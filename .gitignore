@@ -32,7 +32,19 @@ env/
 # IDEs
 .vscode/
 .idea/
-.claude/
+# AI agent local settings and hooks
+.claude/*
+!.claude/skills/
+!.claude/skills/**
+.claude/commands/
+.claude/commands/**
+.codex/*
+.cursor/
+.cursorignore
+.cursorindexingignore
+.gemini/
+AGENTS.local.md
+CLAUDE.local.md
 *.swp
 *.swo
 *~
@@ -60,6 +72,10 @@ examples/*/step-definition.json
 *.db
 *.sqlite
 *.sqlite3
+
+# Tracked TypeScript CI tooling under the generic Python lib/ ignore.
+!.github/scripts/src/lib/
+!.github/scripts/src/lib/**
 
 # Node
 node_modules/
