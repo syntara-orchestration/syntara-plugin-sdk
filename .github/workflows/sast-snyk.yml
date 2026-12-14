@@ -99,55 +99,46 @@ jobs:
           set -euo pipefail
           base_json="snyk-base-code.json"
           scan_json="snyk-scan-code.json"
-          # Compare finding locations, not only rule IDs: the same rule can
-          # identify separate vulnerabilities in multiple files or lines.
-          base_findings="$(jq -r '
-            .runs[0].results[]?
-            | select(.ruleId != null)
+          new_findings="$(jq -c -n \
+            --slurpfile base "$base_json" \
+            --slurpfile scan "$scan_json" '
+            def results($documents):
+              if ($documents | length) != 1
+                or ($documents[0].runs | type) != "array"
+                or ($documents[0].runs | length) == 0
+                or ($documents[0].runs[0].results | type) != "array"
+              then error("invalid Snyk SARIF report")
+              else $documents[0].runs[0].results
+              end;
+            def identity:
+              {
+                ruleId,
+                uri: (.locations[0].physicalLocation.artifactLocation.uri // ""),
+                region: {
+                  startLine: (.locations[0].physicalLocation.region.startLine // 0),
+                  startColumn: (.locations[0].physicalLocation.region.startColumn // 0),
+                  endLine: (.locations[0].physicalLocation.region.endLine // 0),
+                  endColumn: (.locations[0].physicalLocation.region.endColumn // 0)
+                },
+                fingerprints: (.partialFingerprints // {})
+              };
+            [results($base)[] | select(.ruleId != null) | identity] as $base_identities
             | [
-                .ruleId,
-                (.locations[0].physicalLocation.artifactLocation.uri // ""),
-                ((.locations[0].physicalLocation.region.startLine // 0) | tostring)
+                results($scan)[]
+                | select(.level == "error" and .ruleId != null)
+                | . as $finding
+                | identity as $identity
+                | select(($base_identities | index($identity)) == null)
+                | {identity: $identity, message: ($finding.message.text // "")}
               ]
-            | @tsv
-          ' "$base_json" 2>/dev/null | sort -u)" || true
-          scan_high_critical="$(jq -r '
-            .runs[0].results[]?
-            | select(.level == "error" and .ruleId != null)
-            | [
-                .ruleId,
-                (.locations[0].physicalLocation.artifactLocation.uri // ""),
-                ((.locations[0].physicalLocation.region.startLine // 0) | tostring)
-              ]
-            | @tsv
-          ' "$scan_json" 2>/dev/null | sort -u)" || true
-          new_findings="$(comm -13 \
-            <(printf '%s\n' "$base_findings") \
-            <(printf '%s\n' "$scan_high_critical"))"
-          if [[ -n "$new_findings" ]]; then
+          ')"
+          if [[ "$new_findings" != "[]" ]]; then
             echo "❌ NEW HIGH/CRITICAL code vulnerabilities introduced by this PR:"
-            echo ""
-            while IFS=$'\t' read -r rule_id uri line; do
-              jq -r --arg id "$rule_id" --arg uri "$uri" --arg line "$line" \
-                '.runs[0].results[]
-                | select(
-                    .ruleId == $id
-                    and (.locations[0].physicalLocation.artifactLocation.uri // "") == $uri
-                    and ((.locations[0].physicalLocation.region.startLine // 0) | tostring) == $line
-                  ) |
-                "  - \(.ruleId): \(.message.text)\n    File: \(.locations[0].physicalLocation.artifactLocation.uri)\n    Line: \(.locations[0].physicalLocation.region.startLine)\n"' \
-                "$scan_json" 2>/dev/null
-            done <<< "$new_findings"
-            echo ""
+            printf '%s\n' "$new_findings"
             echo "These code vulnerabilities were introduced by changes in this PR."
             exit 1
-          else
-            echo "✅ No new HIGH/CRITICAL code vulnerabilities introduced by this PR"
-            if [[ -n "$base_findings" ]]; then
-              echo ""
-              echo "ℹ️  Note: Base branch has existing code vulnerabilities (not blocking this PR)"
-            fi
           fi
+          echo "✅ No new HIGH/CRITICAL code vulnerabilities introduced by this PR"
       - name: Block on any HIGH/CRITICAL (non-PR events)
         # ========================================
         # ========================================

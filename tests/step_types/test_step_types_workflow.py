@@ -185,8 +185,8 @@ def _run_snyk_comparison(
     job_name: str,
     base_name: str,
     scan_name: str,
-    base: dict[str, object],
-    scan: dict[str, object],
+    base: dict[str, object] | None,
+    scan: dict[str, object] | None,
 ) -> subprocess.CompletedProcess[str]:
     workflow = yaml.safe_load((WORKFLOWS / workflow_name).read_text(encoding="utf-8"))
     script = next(
@@ -194,8 +194,10 @@ def _run_snyk_comparison(
         for step in workflow["jobs"][job_name]["steps"]
         if step.get("name") == "Compare and filter vulnerabilities"
     )
-    (tmp_path / base_name).write_text(json.dumps(base), encoding="utf-8")
-    (tmp_path / scan_name).write_text(json.dumps(scan), encoding="utf-8")
+    if base is not None:
+        (tmp_path / base_name).write_text(json.dumps(base), encoding="utf-8")
+    if scan is not None:
+        (tmp_path / scan_name).write_text(json.dumps(scan), encoding="utf-8")
     return subprocess.run(
         ["bash", "-c", script],
         cwd=tmp_path,
@@ -205,16 +207,31 @@ def _run_snyk_comparison(
     )
 
 
-def _sast_finding(uri: str, line: int) -> dict[str, object]:
+def _sast_finding(
+    *,
+    rule_id: str = "python/sql-injection",
+    uri: str = "src/example.py",
+    start_line: int = 10,
+    start_column: int = 2,
+    end_line: int = 10,
+    end_column: int = 12,
+    fingerprint: str = "stable-fingerprint",
+) -> dict[str, object]:
     return {
-        "ruleId": "python/sql-injection",
+        "ruleId": rule_id,
         "level": "error",
         "message": {"text": "unsafe query"},
+        "partialFingerprints": {"primaryLocationLineHash": fingerprint},
         "locations": [
             {
                 "physicalLocation": {
                     "artifactLocation": {"uri": uri},
-                    "region": {"startLine": line},
+                    "region": {
+                        "startLine": start_line,
+                        "startColumn": start_column,
+                        "endLine": end_line,
+                        "endColumn": end_column,
+                    },
                 }
             }
         ],
@@ -222,11 +239,20 @@ def _sast_finding(uri: str, line: int) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    ("scan_uri", "scan_line", "expected"),
-    [("src/old.py", 10, 0), ("src/new.py", 25, 1)],
+    "overrides",
+    [
+        {},
+        {"rule_id": "python/command-injection"},
+        {"uri": "src/other.py"},
+        {"start_line": 11},
+        {"start_column": 3},
+        {"end_line": 11},
+        {"end_column": 13},
+        {"fingerprint": "different-fingerprint"},
+    ],
 )
-def test_sast_comparison_distinguishes_rule_locations(
-    tmp_path: Path, scan_uri: str, scan_line: int, expected: int
+def test_sast_comparison_uses_each_identity_field(
+    tmp_path: Path, overrides: dict[str, object]
 ) -> None:
     process = _run_snyk_comparison(
         tmp_path,
@@ -234,18 +260,26 @@ def test_sast_comparison_distinguishes_rule_locations(
         job_name="snyk-sast",
         base_name="snyk-base-code.json",
         scan_name="snyk-scan-code.json",
-        base={"runs": [{"results": [_sast_finding("src/old.py", 10)]}]},
-        scan={"runs": [{"results": [_sast_finding(scan_uri, scan_line)]}]},
+        base={"runs": [{"results": [_sast_finding()]}]},
+        scan={"runs": [{"results": [_sast_finding(**overrides)]}]},
     )
+    expected = 1 if overrides else 0
     assert process.returncode == expected, process.stdout + process.stderr
+    assert ("NEW HIGH/CRITICAL" in process.stdout) is bool(overrides)
 
 
-def _sca_finding(path: list[str]) -> dict[str, object]:
+def _sca_finding(
+    *,
+    vulnerability_id: str = "SNYK-PYTHON-EXAMPLE-1",
+    package: str = "example",
+    version: str = "1.0.0",
+    dependency_path: list[str] | None = None,
+) -> dict[str, object]:
     return {
-        "id": "SNYK-PYTHON-EXAMPLE-1",
-        "packageName": "example",
-        "version": "1.0.0",
-        "from": path,
+        "id": vulnerability_id,
+        "packageName": package,
+        "version": version,
+        "from": dependency_path or ["root", "example@1.0.0"],
         "severity": "high",
         "title": "example vulnerability",
         "upgradePath": [],
@@ -253,11 +287,17 @@ def _sca_finding(path: list[str]) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    ("scan_path", "expected"),
-    [(["root", "example@1.0.0"], 0), (["root", "transitive", "example@1.0.0"], 1)],
+    "overrides",
+    [
+        {},
+        {"vulnerability_id": "SNYK-PYTHON-EXAMPLE-2"},
+        {"package": "other-package"},
+        {"version": "2.0.0"},
+        {"dependency_path": ["root", "transitive", "example@1.0.0"]},
+    ],
 )
-def test_sca_comparison_distinguishes_dependency_paths(
-    tmp_path: Path, scan_path: list[str], expected: int
+def test_sca_comparison_uses_each_identity_field(
+    tmp_path: Path, overrides: dict[str, object]
 ) -> None:
     process = _run_snyk_comparison(
         tmp_path,
@@ -265,7 +305,59 @@ def test_sca_comparison_distinguishes_dependency_paths(
         job_name="snyk-sca-python",
         base_name="snyk-base-python.json",
         scan_name="snyk-scan-python.json",
-        base={"vulnerabilities": [_sca_finding(["root", "example@1.0.0"])]},
-        scan={"vulnerabilities": [_sca_finding(scan_path)]},
+        base={"vulnerabilities": [_sca_finding()]},
+        scan={"vulnerabilities": [_sca_finding(**overrides)]},
     )
+    expected = 1 if overrides else 0
     assert process.returncode == expected, process.stdout + process.stderr
+    assert ("NEW HIGH/CRITICAL" in process.stdout) is bool(overrides)
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "job_name", "base_name", "scan_name", "valid_base"),
+    [
+        (
+            "sast-snyk.yml",
+            "snyk-sast",
+            "snyk-base-code.json",
+            "snyk-scan-code.json",
+            {"runs": [{"results": []}]},
+        ),
+        (
+            "sca-snyk.yml",
+            "snyk-sca-python",
+            "snyk-base-python.json",
+            "snyk-scan-python.json",
+            {"vulnerabilities": []},
+        ),
+    ],
+)
+def test_snyk_comparison_fails_closed_for_missing_or_invalid_scan(
+    tmp_path: Path,
+    workflow_name: str,
+    job_name: str,
+    base_name: str,
+    scan_name: str,
+    valid_base: dict[str, object],
+) -> None:
+    missing = _run_snyk_comparison(
+        tmp_path,
+        workflow_name=workflow_name,
+        job_name=job_name,
+        base_name=base_name,
+        scan_name=scan_name,
+        base=valid_base,
+        scan=None,
+    )
+    assert missing.returncode != 0
+
+    invalid = _run_snyk_comparison(
+        tmp_path,
+        workflow_name=workflow_name,
+        job_name=job_name,
+        base_name=base_name,
+        scan_name=scan_name,
+        base=valid_base,
+        scan={"unexpected": []},
+    )
+    assert invalid.returncode != 0
