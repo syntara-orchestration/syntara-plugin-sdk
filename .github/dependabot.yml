@@ -11,8 +11,10 @@ updates:
       interval: "weekly"
       day: "wednesday"
     cooldown:
-      default-days: 3
+      default-days: 7
     open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
 
@@ -25,6 +27,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
 

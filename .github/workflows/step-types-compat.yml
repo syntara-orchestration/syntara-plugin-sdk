@@ -33,7 +33,7 @@ jobs:
       group: step-types-compat-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: sdk
           fetch-depth: 2
@@ -66,7 +66,7 @@ jobs:
             echo '::error title=Invalid step_types_ref::Use a commit SHA, branch, or tag name.'
             exit 1
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.changes.outputs.run_compat == 'true'
         with:
           repository: syntara-orchestration/syntara-step-types
@@ -137,7 +137,7 @@ jobs:
         id: base-checkout
         if: github.event_name == 'pull_request' && steps.baseline-check.outputs.available != 'true' && steps.changes.outputs.run_compat == 'true'
         continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.changes.outputs.base_sha }}
           path: baseline-sdk
@@ -161,7 +161,7 @@ jobs:
         id: base-step-types
         if: github.event_name == 'pull_request' && steps.baseline-check.outputs.available != 'true' && steps.changes.outputs.run_compat == 'true' && steps.base-pin.outcome == 'success'
         continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: syntara-orchestration/syntara-step-types
           ref: ${{ steps.base-pin.outputs.pin }}
