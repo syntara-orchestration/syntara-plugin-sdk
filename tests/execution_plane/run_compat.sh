@@ -175,11 +175,21 @@ check_runtime_container() {
     return 1
   fi
   if ! "$engine" exec "$runtime_container" python3.12 -c '
+from pathlib import Path
 import grpc
-channel = grpc.insecure_channel("127.0.0.1:50051")
-grpc.channel_ready_future(channel).result(timeout=5)
+certificates = Path("/opt/syntara/certificates")
+credentials = grpc.ssl_channel_credentials(
+    root_certificates=(certificates / "client-ca.crt").read_bytes(),
+    private_key=(certificates / "client.key").read_bytes(),
+    certificate_chain=(certificates / "client.crt").read_bytes(),
+)
+channel = grpc.secure_channel("127.0.0.1:50051", credentials)
+try:
+    grpc.channel_ready_future(channel).result(timeout=5)
+finally:
+    channel.close()
 '; then
-    echo 'Checkout runtime image did not accept a gRPC connection through its compatibility bridge' >&2
+    echo 'Checkout runtime image did not accept a mutual-TLS gRPC connection' >&2
     return 1
   fi
   "$engine" rm -f "$runtime_container" >/dev/null
