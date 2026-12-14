@@ -77,9 +77,12 @@ def test_image_context_derives_resolved_bindings_and_avoids_checkout_build_hooks
     assert 'context.set_alpn_protocols(["h2"])' in (context / "tls_bridge.py").read_text()
 
 
-def test_ci_workflow_tracks_ep_devel_and_records_resolved_revision() -> None:
+def test_ci_workflow_tracks_pinned_ep_revision_and_records_resolved_revision() -> None:
     workflow = (Path(__file__).parents[2] / ".github/workflows/ci.yml").read_text()
-    assert "EP_REF: ${{ inputs['ep-ref'] || 'devel' }}" in workflow
+    assert (
+        "EP_REF: ${{ inputs['ep-ref'] || 'ffcbd1bb38f8d65f6ba3e625f4a7362efae32e04' }}"
+        in workflow
+    )
     assert 'EP_REVISION=$(git -C execution-plane rev-parse HEAD)' in workflow
 
 
