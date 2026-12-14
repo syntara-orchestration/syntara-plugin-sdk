@@ -70,9 +70,10 @@ EP_TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/execu
 make test-execution-plane
 ```
 
-The compatibility workflow pins `EP_REVISION` once at its root and accepts an
-optional `ep-ref` input for `workflow_dispatch`. The helper script requires a
-full 40-character commit SHA and verifies that the checkout matches it.
+The compatibility workflow defaults to the pinned compatible Execution Plane revision
+`ffcbd1bb38f8d65f6ba3e625f4a7362efae32e04` and accepts an optional `ep-ref` input for `workflow_dispatch`. The helper
+script requires a full 40-character commit SHA and verifies that the checkout
+matches it.
 
 The target installs dependencies without checkout package build hooks, builds
 local wheels and the image, and starts a registry and the EP API. It requires

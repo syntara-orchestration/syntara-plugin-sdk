@@ -20,7 +20,7 @@ on:
         default: false
         type: boolean
       ep-ref:
-        description: Execution Plane branch, tag, or commit to test (defaults to devel)
+        description: Execution Plane branch, tag, or commit to test (defaults to the pinned compatible revision ffcbd1bb38f8d65f6ba3e625f4a7362efae32e04)
         required: false
         type: string
 
@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  EP_REF: ${{ inputs['ep-ref'] || 'devel' }}
+  EP_REF: ${{ inputs['ep-ref'] || 'ffcbd1bb38f8d65f6ba3e625f4a7362efae32e04' }}
 
 jobs:
   test:

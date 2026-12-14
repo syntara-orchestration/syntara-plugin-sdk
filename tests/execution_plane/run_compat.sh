@@ -197,7 +197,7 @@ set -m
 (cd "$ep" && UV_PROJECT_ENVIRONMENT="$tmp/ep-venv" uv run --no-sync python -c 'from execution_plane.api.main import main; main()') > "$logs/api.log" 2>&1 &
 api_pid=$!
 set +m
-target_flags=(--cluster-name "$cluster" --namespace "$EP_DEFAULT_WORKLOAD_NAMESPACE" --credential-ref "$EP_KIND_CREDENTIAL_REF" --register-cluster-directly --wait-for-api 60)
+target_flags=(--cluster-name "$cluster" --namespace "$EP_DEFAULT_WORKLOAD_NAMESPACE" --credential-ref "$EP_KIND_CREDENTIAL_REF" --wait-for-api 60)
 if [[ "$engine" == *podman* ]]; then
   # A rootless kind network is not routable from the host; register the
   # kubeconfig's host endpoint instead of the node IP.
