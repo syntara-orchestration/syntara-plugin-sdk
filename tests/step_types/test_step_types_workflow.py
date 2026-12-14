@@ -53,7 +53,6 @@ def test_new_pr_events_cancel_the_entire_older_run() -> None:
     concurrency = ci["concurrency"]
     assert "github.event.pull_request.number" in concurrency["group"]
     assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
-    assert "needs" not in ci["jobs"]["required-checks"]
 
 
 def test_candidate_runs_despite_baseline_or_tooling_failure() -> None:
@@ -150,24 +149,30 @@ def test_grouped_tooling_sync_never_builds_dependencies() -> None:
     assert "uv pip install --no-deps --no-build" in tooling["run"]
 
 
-def test_required_checks_gate_starts_immediately_and_covers_every_job() -> None:
+def test_required_checks_gate_covers_every_job_with_native_dependencies() -> None:
     workflow = yaml.safe_load(CI.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
     gate = jobs["required-checks"]
-    assert "needs" not in gate
-    assert gate["permissions"]["actions"] == "read"
-    required = set(json.loads(gate["env"]["REQUIRED_JOBS"]))
-    expected = {
-        jobs[name]["name"]
-        for name in jobs
-        if name not in {"test", "step-types-compat", "required-checks"}
-    }
-    expected.update(
-        f"Test (Python {version})"
-        for version in jobs["test"]["strategy"]["matrix"]["python-version"]
-    )
-    called = yaml.safe_load(COMPAT.read_text(encoding="utf-8"))
-    expected.add(
-        f"{jobs['step-types-compat']['name']} / {called['jobs']['step-types-compat']['name']}"
-    )
-    assert required == expected
+    expected = set(jobs) - {"required-checks"}
+    assert set(gate["needs"]) == expected
+    assert gate["if"] == "always()"
+    command = gate["steps"][-1]["run"]
+    assert command.startswith("python3 tools/ci/check_required_jobs.py")
+    assert "--allow-skipped shared-checks-gate" in command
+    for job in expected:
+        assert f'"{job}:${{{{ needs.{job}.result }}}}"' in command
+
+    shared_gate = jobs["shared-checks-gate"]["steps"][0]["with"]["script"]
+    assert "check.conclusion === 'success'" in shared_gate
+    assert "neutral" not in shared_gate
+    assert "skipped" not in shared_gate
+
+
+def test_snyk_checks_run_as_reusable_ci_jobs_only() -> None:
+    workflow = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    for job, filename in (("snyk-sast", "sast-snyk.yml"), ("snyk-sca", "sca-snyk.yml")):
+        assert workflow["jobs"][job]["uses"] == f"./.github/workflows/{filename}"
+        called = yaml.safe_load((WORKFLOWS / filename).read_text(encoding="utf-8"))
+        triggers = called[True]
+        assert "workflow_call" in triggers
+        assert "pull_request" not in triggers

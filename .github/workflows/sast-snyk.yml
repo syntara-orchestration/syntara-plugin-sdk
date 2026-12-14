@@ -3,7 +3,6 @@ name: SAST Snyk Code
 on:
   schedule:
     - cron: '23 14 * * *'
-  pull_request:
   push:
     branches:
       - 'devel'

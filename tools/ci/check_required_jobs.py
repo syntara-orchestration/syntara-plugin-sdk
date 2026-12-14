@@ -24,15 +24,15 @@ def parse_jobs(job_results: Sequence[str]) -> dict[str, str]:
     return parsed
 
 
-def validate_jobs(job_results: Mapping[str, str]) -> list[str]:
+def validate_jobs(job_results: Mapping[str, str], *, skippable: set[str] | None = None) -> list[str]:
     """Return actionable errors for any job result outside the allowed set."""
-    allowed = {"success", "skipped"}
+    skippable = skippable or set()
     completion_results = {"success", "skipped", "failure", "cancelled"}
     errors: list[str] = []
     for job_name, result in job_results.items():
         if result not in completion_results:
             errors.append(f"{job_name} did not complete successfully (result {result!r})")
-        elif result not in allowed:
+        elif result != "success" and not (result == "skipped" and job_name in skippable):
             errors.append(f"{job_name} failed with result {result!r}")
     return errors
 
@@ -40,6 +40,13 @@ def validate_jobs(job_results: Mapping[str, str]) -> list[str]:
 def main() -> int:
     """Parse and validate command-line job results."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--allow-skipped",
+        action="append",
+        default=[],
+        metavar="JOB",
+        help="job name that may be skipped instead of succeeding",
+    )
     parser.add_argument("job_results", nargs="+", help="job results in job-name:result form")
     arguments = parser.parse_args()
     try:
@@ -47,7 +54,12 @@ def main() -> int:
     except ValueError as error:
         print(f"::error::{error}")
         return 1
-    errors = validate_jobs(parsed_results)
+    unknown_skippable = set(arguments.allow_skipped) - parsed_results.keys()
+    if unknown_skippable:
+        for job_name in sorted(unknown_skippable):
+            print(f"::error::skippable job {job_name!r} has no result")
+        return 1
+    errors = validate_jobs(parsed_results, skippable=set(arguments.allow_skipped))
     for job_name, result in parsed_results.items():
         print(f"{job_name}: {result}")
     for error in errors:

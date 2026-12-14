@@ -169,6 +169,23 @@ jobs:
       step_types_ref: ${{ inputs.step_types_ref || '' }}
       report_only: ${{ inputs.report_only || false }}
 
+  snyk-sast:
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/sast-snyk.yml
+    secrets:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+
+  snyk-sca:
+    permissions:
+      contents: read
+      pull-requests: read
+      security-events: write
+    uses: ./.github/workflows/sca-snyk.yml
+    secrets:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+
   shared-checks-gate:
     name: Shared checks gate
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -189,19 +206,11 @@ jobs:
                   'PR title',
                   'PR description',
                   'Audit GitHub Actions workflows',
-                  'Snyk SAST (Preflight)',
-                  'Snyk SAST (Code Analysis)',
-                  'Snyk SCA (Identify changes)',
-                  'Snyk SCA (Python)',
                 ]
               : [
                   'Pre-commit',
                   'Audit GitHub Actions workflows',
                 ];
-            const skippable = new Set([
-              'Snyk SAST (Code Analysis)',
-              'Snyk SCA (Python)',
-            ]);
             const timeout = 15 * 60 * 1000;
             const interval = 30 * 1000;
             const start = Date.now();
@@ -226,8 +235,7 @@ jobs:
                   waiting.push(name);
                   continue;
                 }
-                const accepted = check.conclusion === 'success'
-                  || (skippable.has(name) && check.conclusion === 'skipped');
+                const accepted = check.conclusion === 'success';
                 if (!accepted) failures.push(`${name}: ${check.conclusion}`);
               }
               if (failures.length > 0) {
@@ -245,24 +253,30 @@ jobs:
 
   required-checks:
     name: CI Required Checks
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    permissions:
-      contents: read
-      actions: read
-      checks: read
-    env:
-      REQUIRED_JOBS: >-
-        ["Test (Python 3.12)", "Test (Python 3.13)", "Test (Python 3.14)",
-         "Build and install distributions", "Runtime image integration",
-         "Execution Plane Integration", "Step type compatibility / Step type compatibility",
-         "Shared checks gate"]
+    if: always()
+    runs-on: ubuntu-24.04
+    needs:
+      - test
+      - package
+      - runtime-integration
+      - execution-plane-integration
+      - step-types-compat
+      - snyk-sast
+      - snyk-sca
+      - shared-checks-gate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Wait for required jobs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/required_checks.py
+      - name: Check required jobs
+        run: |
+          python3 tools/ci/check_required_jobs.py \
+            --allow-skipped shared-checks-gate \
+            "test:${{ needs.test.result }}" \
+            "package:${{ needs.package.result }}" \
+            "runtime-integration:${{ needs.runtime-integration.result }}" \
+            "execution-plane-integration:${{ needs.execution-plane-integration.result }}" \
+            "step-types-compat:${{ needs.step-types-compat.result }}" \
+            "snyk-sast:${{ needs.snyk-sast.result }}" \
+            "snyk-sca:${{ needs.snyk-sca.result }}" \
+            "shared-checks-gate:${{ needs.shared-checks-gate.result }}"
