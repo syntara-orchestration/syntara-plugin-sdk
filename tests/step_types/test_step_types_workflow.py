@@ -176,3 +176,96 @@ def test_snyk_checks_run_as_reusable_ci_jobs_only() -> None:
         triggers = called[True]
         assert "workflow_call" in triggers
         assert "pull_request" not in triggers
+
+
+def _run_snyk_comparison(
+    tmp_path: Path,
+    *,
+    workflow_name: str,
+    job_name: str,
+    base_name: str,
+    scan_name: str,
+    base: dict[str, object],
+    scan: dict[str, object],
+) -> subprocess.CompletedProcess[str]:
+    workflow = yaml.safe_load((WORKFLOWS / workflow_name).read_text(encoding="utf-8"))
+    script = next(
+        step["run"]
+        for step in workflow["jobs"][job_name]["steps"]
+        if step.get("name") == "Compare and filter vulnerabilities"
+    )
+    (tmp_path / base_name).write_text(json.dumps(base), encoding="utf-8")
+    (tmp_path / scan_name).write_text(json.dumps(scan), encoding="utf-8")
+    return subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _sast_finding(uri: str, line: int) -> dict[str, object]:
+    return {
+        "ruleId": "python/sql-injection",
+        "level": "error",
+        "message": {"text": "unsafe query"},
+        "locations": [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": uri},
+                    "region": {"startLine": line},
+                }
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("scan_uri", "scan_line", "expected"),
+    [("src/old.py", 10, 0), ("src/new.py", 25, 1)],
+)
+def test_sast_comparison_distinguishes_rule_locations(
+    tmp_path: Path, scan_uri: str, scan_line: int, expected: int
+) -> None:
+    process = _run_snyk_comparison(
+        tmp_path,
+        workflow_name="sast-snyk.yml",
+        job_name="snyk-sast",
+        base_name="snyk-base-code.json",
+        scan_name="snyk-scan-code.json",
+        base={"runs": [{"results": [_sast_finding("src/old.py", 10)]}]},
+        scan={"runs": [{"results": [_sast_finding(scan_uri, scan_line)]}]},
+    )
+    assert process.returncode == expected, process.stdout + process.stderr
+
+
+def _sca_finding(path: list[str]) -> dict[str, object]:
+    return {
+        "id": "SNYK-PYTHON-EXAMPLE-1",
+        "packageName": "example",
+        "version": "1.0.0",
+        "from": path,
+        "severity": "high",
+        "title": "example vulnerability",
+        "upgradePath": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("scan_path", "expected"),
+    [(["root", "example@1.0.0"], 0), (["root", "transitive", "example@1.0.0"], 1)],
+)
+def test_sca_comparison_distinguishes_dependency_paths(
+    tmp_path: Path, scan_path: list[str], expected: int
+) -> None:
+    process = _run_snyk_comparison(
+        tmp_path,
+        workflow_name="sca-snyk.yml",
+        job_name="snyk-sca-python",
+        base_name="snyk-base-python.json",
+        scan_name="snyk-scan-python.json",
+        base={"vulnerabilities": [_sca_finding(["root", "example@1.0.0"])]},
+        scan={"vulnerabilities": [_sca_finding(scan_path)]},
+    )
+    assert process.returncode == expected, process.stdout + process.stderr

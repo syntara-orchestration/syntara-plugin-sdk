@@ -138,16 +138,51 @@ jobs:
           set -euo pipefail
           base_json="snyk-base-python.json"
           scan_json="snyk-scan-python.json"
-          base_vulns="$(jq -r '.vulnerabilities[]?.id // empty' "$base_json" | sort -u)" || true
-          scan_high_critical="$(jq -r '.vulnerabilities[]? | select(.severity == "high" or .severity == "critical") | .id' "$scan_json" | sort -u)" || true
-          new_vulns="$(comm -13 <(printf '%s\n' "$base_vulns") <(printf '%s\n' "$scan_high_critical"))"
-          if [[ -n "$new_vulns" ]]; then
+          # Include package coordinates and dependency path so an existing CVE
+          # cannot hide a newly introduced occurrence elsewhere in the graph.
+          base_findings="$(jq -r '
+            .vulnerabilities[]?
+            | select(.id != null)
+            | [
+                .id,
+                (.packageName // ""),
+                ((.version // "") | tostring),
+                ((.from // []) | join(" > "))
+              ]
+            | @tsv
+          ' "$base_json" | sort -u)" || true
+          scan_high_critical="$(jq -r '
+            .vulnerabilities[]?
+            | select((.severity == "high" or .severity == "critical") and .id != null)
+            | [
+                .id,
+                (.packageName // ""),
+                ((.version // "") | tostring),
+                ((.from // []) | join(" > "))
+              ]
+            | @tsv
+          ' "$scan_json" | sort -u)" || true
+          new_findings="$(comm -13 \
+            <(printf '%s\n' "$base_findings") \
+            <(printf '%s\n' "$scan_high_critical"))"
+          if [[ -n "$new_findings" ]]; then
             echo "NEW HIGH/CRITICAL vulnerabilities introduced by this change:"
-            for vulnerability_id in $new_vulns; do
-              jq -r --arg id "$vulnerability_id" \
-                '.vulnerabilities[] | select(.id == $id) | "  - \(.packageName)@\(.version): \(.title)\n    Severity: \(.severity | ascii_upcase)\n    Fix: \(.upgradePath // ["No fix available"] | join(" -> "))\n"' \
+            while IFS=$'\t' read -r vulnerability_id package version dependency_path; do
+              jq -r \
+                --arg id "$vulnerability_id" \
+                --arg package "$package" \
+                --arg version "$version" \
+                --arg dependency_path "$dependency_path" \
+                '.vulnerabilities[]
+                | select(
+                    .id == $id
+                    and (.packageName // "") == $package
+                    and ((.version // "") | tostring) == $version
+                    and ((.from // []) | join(" > ")) == $dependency_path
+                  )
+                | "  - \(.packageName)@\(.version): \(.title)\n    Severity: \(.severity | ascii_upcase)\n    Path: \((.from // []) | join(" > "))\n    Fix: \(.upgradePath // ["No fix available"] | join(" -> "))\n"' \
                 "$scan_json"
-            done
+            done <<< "$new_findings"
             exit 1
           fi
           echo "No new HIGH/CRITICAL vulnerabilities introduced by this change"

@@ -97,37 +97,53 @@ jobs:
           # Fail only on NEW HIGH/CRITICAL vulnerabilities introduced by the PR
           # NOTE: Inlined to prevent malicious PRs from modifying comparison logic
           set -euo pipefail
-          BASE_JSON="snyk-base-code.json"
-          SCAN_JSON="snyk-scan-code.json"
-          # Extract vulnerability IDs from base branch
-          if [[ -f "$BASE_JSON" ]]; then
-            BASE_VULNS=$(jq -r '.runs[0].results[]?.ruleId // empty' "$BASE_JSON" 2>/dev/null | sort -u || echo "")
-          else
-            BASE_VULNS=""
-          fi
-          # Extract HIGH/CRITICAL vulnerability IDs from scan branch (level == "error")
-          if [[ -f "$SCAN_JSON" ]]; then
-            SCAN_HIGH_CRIT=$(jq -r '.runs[0].results[]? | select(.level == "error") | .ruleId' "$SCAN_JSON" 2>/dev/null | sort -u || echo "")
-          else
-            SCAN_HIGH_CRIT=""
-          fi
-          # Find NEW vulnerabilities (in scan but not in base)
-          NEW_VULNS=$(comm -13 <(echo "$BASE_VULNS") <(echo "$SCAN_HIGH_CRIT"))
-          if [[ -n "$NEW_VULNS" ]]; then
+          base_json="snyk-base-code.json"
+          scan_json="snyk-scan-code.json"
+          # Compare finding locations, not only rule IDs: the same rule can
+          # identify separate vulnerabilities in multiple files or lines.
+          base_findings="$(jq -r '
+            .runs[0].results[]?
+            | select(.ruleId != null)
+            | [
+                .ruleId,
+                (.locations[0].physicalLocation.artifactLocation.uri // ""),
+                ((.locations[0].physicalLocation.region.startLine // 0) | tostring)
+              ]
+            | @tsv
+          ' "$base_json" 2>/dev/null | sort -u)" || true
+          scan_high_critical="$(jq -r '
+            .runs[0].results[]?
+            | select(.level == "error" and .ruleId != null)
+            | [
+                .ruleId,
+                (.locations[0].physicalLocation.artifactLocation.uri // ""),
+                ((.locations[0].physicalLocation.region.startLine // 0) | tostring)
+              ]
+            | @tsv
+          ' "$scan_json" 2>/dev/null | sort -u)" || true
+          new_findings="$(comm -13 \
+            <(printf '%s\n' "$base_findings") \
+            <(printf '%s\n' "$scan_high_critical"))"
+          if [[ -n "$new_findings" ]]; then
             echo "❌ NEW HIGH/CRITICAL code vulnerabilities introduced by this PR:"
             echo ""
-            for vuln_id in $NEW_VULNS; do
-              jq -r --arg id "$vuln_id" \
-                '.runs[0].results[] | select(.ruleId == $id) |
+            while IFS=$'\t' read -r rule_id uri line; do
+              jq -r --arg id "$rule_id" --arg uri "$uri" --arg line "$line" \
+                '.runs[0].results[]
+                | select(
+                    .ruleId == $id
+                    and (.locations[0].physicalLocation.artifactLocation.uri // "") == $uri
+                    and ((.locations[0].physicalLocation.region.startLine // 0) | tostring) == $line
+                  ) |
                 "  - \(.ruleId): \(.message.text)\n    File: \(.locations[0].physicalLocation.artifactLocation.uri)\n    Line: \(.locations[0].physicalLocation.region.startLine)\n"' \
-                "$SCAN_JSON" 2>/dev/null | head -1
-            done
+                "$scan_json" 2>/dev/null
+            done <<< "$new_findings"
             echo ""
             echo "These code vulnerabilities were introduced by changes in this PR."
             exit 1
           else
             echo "✅ No new HIGH/CRITICAL code vulnerabilities introduced by this PR"
-            if [[ -n "$BASE_VULNS" ]]; then
+            if [[ -n "$base_findings" ]]; then
               echo ""
               echo "ℹ️  Note: Base branch has existing code vulnerabilities (not blocking this PR)"
             fi
