@@ -20,7 +20,6 @@ on:
 permissions:
   contents: read
   pull-requests: read
-  security-events: write
 
 jobs:
   changes:
@@ -42,6 +41,8 @@ jobs:
             echo "has_snyk_token=false" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
       - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
         id: filter
         with:
@@ -54,6 +55,10 @@ jobs:
   snyk-sca-python:
     name: Snyk SCA (Python)
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      security-events: write
     needs: changes
     if: >-
       needs.changes.outputs.has_snyk_token == 'true'
@@ -64,6 +69,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           path: scan
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5
@@ -78,7 +84,10 @@ jobs:
 
       - name: Export locked Python dependencies
         working-directory: scan
-        run: uv export --locked --all-groups --no-editable --no-emit-workspace --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
+        run: uv export --locked --all-groups --no-editable --no-emit-workspace --no-hashes --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
+
+      - name: Install exported dependencies
+        run: python -m pip install --disable-pip-version-check -r "$RUNNER_TEMP/requirements.txt"
 
       - name: Scan dependencies
         working-directory: scan
@@ -99,11 +108,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
           path: base
+          persist-credentials: false
 
       - name: Export base dependencies
         if: github.event.pull_request != null || github.event.merge_group != null
         working-directory: base
-        run: uv export --locked --all-groups --no-editable --no-emit-workspace --format requirements-txt --output-file "$RUNNER_TEMP/base-requirements.txt"
+        run: uv export --locked --all-groups --no-editable --no-emit-workspace --no-hashes --format requirements-txt --output-file "$RUNNER_TEMP/base-requirements.txt"
+
+      - name: Install base dependencies
+        run: python -m pip install --disable-pip-version-check -r "$RUNNER_TEMP/base-requirements.txt"
 
       - name: Scan base dependencies
         if: github.event.pull_request != null || github.event.merge_group != null

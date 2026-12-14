@@ -20,7 +20,6 @@ on:
         required: false
 permissions:
   contents: read
-  security-events: write
 jobs:
   preflight:
     name: Snyk SAST (Preflight)
@@ -42,6 +41,9 @@ jobs:
   snyk-sast:
     name: Snyk SAST (Code Analysis)
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
     needs: preflight
     if: needs.preflight.outputs.has_snyk_token == 'true'
     steps:
@@ -52,6 +54,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           path: scan
+          persist-credentials: false
       - uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # v1
       - name: Scan code
         working-directory: scan
@@ -74,6 +77,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
           path: base
+          persist-credentials: false
       - name: Scan base branch code
         if: github.event.pull_request != null || github.event.merge_group != null
         working-directory: base

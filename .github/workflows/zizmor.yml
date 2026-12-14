@@ -2,8 +2,8 @@ name: GitHub Actions security
 
 on:
   pull_request:
-    paths:
-      - .github/workflows/**
+  merge_group:
+    branches: [devel]
   push:
     branches: [devel]
     paths:

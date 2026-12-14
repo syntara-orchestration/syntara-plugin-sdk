@@ -45,7 +45,7 @@ jobs:
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
 
       - name: Install project dependencies
-        run: uv sync --locked --all-groups
+        run: uv sync --locked --all-groups --no-build
 
       - name: Run pre-commit
         run: uv run --no-sync --no-build pre-commit run --all-files

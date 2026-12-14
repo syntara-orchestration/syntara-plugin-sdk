@@ -3,6 +3,8 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  merge_group:
+    branches: [devel]
   push:
     branches: [devel]
   workflow_dispatch:
@@ -167,18 +169,95 @@ jobs:
       step_types_ref: ${{ inputs.step_types_ref || '' }}
       report_only: ${{ inputs.report_only || false }}
 
+  shared-checks-gate:
+    name: Shared checks gate
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      checks: read
+    steps:
+      - name: Wait for repository checks
+        uses: actions/github-script@373c709c69115d41ff229c7e5df9f8788daa9553 # v9
+        with:
+          script: |
+            const sha = context.payload.pull_request?.head?.sha ?? context.sha;
+            const required = context.eventName === 'pull_request'
+              ? [
+                  'Pre-commit',
+                  'No Jira references',
+                  'PR title',
+                  'PR description',
+                  'Audit GitHub Actions workflows',
+                  'Snyk SAST (Preflight)',
+                  'Snyk SAST (Code Analysis)',
+                  'Snyk SCA (Identify changes)',
+                  'Snyk SCA (Python)',
+                ]
+              : [
+                  'Pre-commit',
+                  'Audit GitHub Actions workflows',
+                ];
+            const skippable = new Set([
+              'Snyk SAST (Code Analysis)',
+              'Snyk SCA (Python)',
+            ]);
+            const timeout = 15 * 60 * 1000;
+            const interval = 30 * 1000;
+            const start = Date.now();
+
+            while (Date.now() - start < timeout) {
+              const { data } = await github.rest.checks.listForRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: sha,
+                per_page: 100,
+                filter: 'latest',
+              });
+              const latest = new Map();
+              for (const check of data.check_runs) {
+                if (!latest.has(check.name)) latest.set(check.name, check);
+              }
+              const waiting = [];
+              const failures = [];
+              for (const name of required) {
+                const check = latest.get(name);
+                if (!check || check.status !== 'completed') {
+                  waiting.push(name);
+                  continue;
+                }
+                const accepted = check.conclusion === 'success'
+                  || (skippable.has(name) && check.conclusion === 'skipped');
+                if (!accepted) failures.push(`${name}: ${check.conclusion}`);
+              }
+              if (failures.length > 0) {
+                core.setFailed(`Repository checks failed: ${failures.join(', ')}`);
+                return;
+              }
+              if (waiting.length === 0) {
+                core.info(`Repository checks passed for ${sha}`);
+                return;
+              }
+              core.info(`Waiting for repository checks: ${waiting.join(', ')}`);
+              await new Promise(resolve => setTimeout(resolve, interval));
+            }
+            core.setFailed(`Timed out waiting for repository checks: ${required.join(', ')}`);
+
   required-checks:
     name: CI Required Checks
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     permissions:
       contents: read
       actions: read
+      checks: read
     env:
       REQUIRED_JOBS: >-
         ["Test (Python 3.12)", "Test (Python 3.13)", "Test (Python 3.14)",
          "Build and install distributions", "Runtime image integration",
-         "Execution Plane Integration", "Step type compatibility / Step type compatibility"]
+         "Execution Plane Integration", "Step type compatibility / Step type compatibility",
+         "Shared checks gate"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
