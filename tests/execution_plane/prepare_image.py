@@ -156,7 +156,6 @@ def _prepare_workload(context: Path, workload: str) -> dict[str, object]:
     shutil.copyfile(
         ROOT / "tests/execution_plane/runtime_entrypoint.py", context / "runtime_entrypoint.py"
     )
-    shutil.copyfile(ROOT / "tests/execution_plane/tls_bridge.py", context / "tls_bridge.py")
     _write_compat_containerfile(context, source)
     return manifest
 
@@ -212,16 +211,14 @@ def _write_compat_containerfile(context: Path, source: Path) -> None:
         containerfile.replace(original_install, locked_install)
         + "\nUSER 0\nCOPY registration.json /opt/syntara/registration-manifest.json\n"
         + "COPY resolved.json /opt/syntara/resolved.json\n"
-        # Stage the certificates under /opt/syntara and override the TLS env
-        # vars the base Containerfile points at /run/secrets: some build
-        # engines (buildah/podman build) reserve /run/secrets in build
-        # containers and silently drop anything copied there.
+        # Stage fixture certs under /opt/syntara: some build engines reserve
+        # /run/secrets in build containers and silently drop copied files.
         + "COPY certificates/ /opt/syntara/certificates/\n"
-        + "COPY runtime_entrypoint.py tls_bridge.py /opt/syntara/\n"
+        + "COPY runtime_entrypoint.py /opt/syntara/\n"
         + "RUN chown -R 1001:0 /opt/syntara/certificates "
         + "&& chmod 0600 /opt/syntara/certificates/*.key\n"
         + "ENV SYNTARA_RESOLVED_EXECUTION=/opt/syntara/resolved.json \\\n"
-        + "    SYNTARA_RUNTIME_GRPC_ADDRESS=127.0.0.1:50052 \\\n"
+        + "    SYNTARA_RUNTIME_GRPC_ADDRESS=127.0.0.1:50051 \\\n"
         + "    SYNTARA_RUNTIME_GRPC_TLS_CERT=/opt/syntara/certificates/server.crt \\\n"
         + "    SYNTARA_RUNTIME_GRPC_TLS_KEY=/opt/syntara/certificates/server.key \\\n"
         + "    SYNTARA_RUNTIME_GRPC_TLS_CLIENT_CA=/opt/syntara/certificates/client-ca.crt\n"
@@ -250,6 +247,10 @@ def _generate_tls_material(directory: Path) -> None:
             "/CN=syntara-compat-ca",
             "-days",
             "1",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
         ],
         check=True,
     )
@@ -259,6 +260,7 @@ def _generate_tls_material(directory: Path) -> None:
         request = directory / f"{name}.csr"
         requests.append(request)
         certificate = directory / f"{name}.crt"
+        extensions = directory / f"{name}.ext"
         subprocess.run(["openssl", "genrsa", "-out", str(key), "2048"], check=True)
         subprocess.run(
             [
@@ -273,6 +275,14 @@ def _generate_tls_material(directory: Path) -> None:
                 f"/CN={name if name == 'client' else 'localhost'}",
             ],
             check=True,
+        )
+        extended_key_usage = "serverAuth" if name == "server" else "clientAuth"
+        extensions.write_text(
+            "basicConstraints=critical,CA:FALSE\n"
+            "keyUsage=critical,digitalSignature,keyEncipherment\n"
+            f"extendedKeyUsage={extended_key_usage}\n"
+            "subjectAltName=DNS:localhost,IP:127.0.0.1\n",
+            encoding="utf-8",
         )
         subprocess.run(
             [
@@ -290,10 +300,18 @@ def _generate_tls_material(directory: Path) -> None:
                 str(certificate),
                 "-days",
                 "1",
+                "-extfile",
+                str(extensions),
             ],
             check=True,
         )
-    for path in (ca_key, *requests, directory / "client-ca.srl"):
+    for path in (
+        ca_key,
+        *requests,
+        directory / "client-ca.srl",
+        directory / "server.ext",
+        directory / "client.ext",
+    ):
         path.unlink(missing_ok=True)
 
 

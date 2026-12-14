@@ -175,11 +175,21 @@ check_runtime_container() {
     return 1
   fi
   if ! "$engine" exec "$runtime_container" python3.12 -c '
+from pathlib import Path
 import grpc
-channel = grpc.insecure_channel("127.0.0.1:50051")
-grpc.channel_ready_future(channel).result(timeout=5)
+certificates = Path("/opt/syntara/certificates")
+credentials = grpc.ssl_channel_credentials(
+    root_certificates=(certificates / "client-ca.crt").read_bytes(),
+    private_key=(certificates / "client.key").read_bytes(),
+    certificate_chain=(certificates / "client.crt").read_bytes(),
+)
+channel = grpc.secure_channel("127.0.0.1:50051", credentials)
+try:
+    grpc.channel_ready_future(channel).result(timeout=5)
+finally:
+    channel.close()
 '; then
-    echo 'Checkout runtime image did not accept a gRPC connection through its compatibility bridge' >&2
+    echo 'Checkout runtime image did not accept a mutual-TLS gRPC connection' >&2
     return 1
   fi
   "$engine" rm -f "$runtime_container" >/dev/null
@@ -197,7 +207,13 @@ set -m
 (cd "$ep" && UV_PROJECT_ENVIRONMENT="$tmp/ep-venv" uv run --no-sync python -c 'from execution_plane.api.main import main; main()') > "$logs/api.log" 2>&1 &
 api_pid=$!
 set +m
-target_flags=(--cluster-name "$cluster" --namespace "$EP_DEFAULT_WORKLOAD_NAMESPACE" --credential-ref "$EP_KIND_CREDENTIAL_REF" --wait-for-api 60)
+target_flags=(
+  --cluster-name "$cluster"
+  --namespace "$EP_DEFAULT_WORKLOAD_NAMESPACE"
+  --credential-ref "$EP_KIND_CREDENTIAL_REF"
+  --wait-for-api 60
+  --register-cluster-directly
+)
 if [[ "$engine" == *podman* ]]; then
   # A rootless kind network is not routable from the host; register the
   # kubeconfig's host endpoint instead of the node IP.
