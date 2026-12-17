@@ -1,0 +1,118 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "gitIgnoredAuthors": [
+    "github-actions[bot]",
+    "41898282+github-actions[bot]@users.noreply.github.com"
+  ],
+  "baseBranchPatterns": ["devel"],
+  "extends": [
+    "config:recommended",
+    "customManagers:dockerfileVersions"
+  ],
+  "enabledManagers": [
+    "pep621",
+    "npm",
+    "github-actions",
+    "pre-commit",
+    "custom.regex"
+  ],
+  "automerge": false,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["security"],
+    "rangeStrategy": "bump",
+    "schedule": ["at any time"],
+    "automerge": true,
+    "platformAutomerge": true,
+    "automergeStrategy": "squash"
+  },
+  "packageRules": [
+    {
+      "description": "Separate Python lockfile maintenance from npm lockfile maintenance",
+      "matchManagers": ["pep621"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "branchTopic": "lock-file-maintenance-python",
+      "commitMessageAction": "Refresh Python lockfile",
+      "labels": ["python-lockfile-maintenance"]
+    },
+    {
+      "description": "Keep npm lockfile refreshes in a dedicated PR",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "branchTopic": "lock-file-maintenance-npm",
+      "commitMessageAction": "Refresh npm lockfile",
+      "labels": ["npm-lockfile-maintenance"]
+    },
+    {
+      "description": "Keep Python version ranges in pyproject.toml as the source of truth",
+      "matchManagers": ["pep621"],
+      "rangeStrategy": "in-range-only"
+    },
+    {
+      "description": "Group routine Python dependency updates",
+      "matchManagers": ["pep621"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "groupName": "python dependencies (minor)",
+      "schedule": ["before 6am"]
+    },
+    {
+      "description": "Keep Python major updates separate for compatibility review",
+      "matchManagers": ["pep621"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "python dependencies (major)",
+      "schedule": ["before 6am"]
+    },
+    {
+      "description": "Never update this repository's own workspace package references from PyPI",
+      "matchManagers": ["pep621"],
+      "matchPackageNames": [
+        "syntara-plugin-contracts",
+        "syntara-plugin-sdk"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Do not let the bot change the supported Python range",
+      "matchManagers": ["pep621"],
+      "matchDepTypes": ["requires-python"],
+      "enabled": false
+    },
+    {
+      "description": "Group routine GitHub Actions updates",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
+      "groupName": "github actions",
+      "schedule": ["before 6am on Monday"]
+    },
+    {
+      "description": "Keep major GitHub Actions updates separate from routine refreshes",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "github actions (major)",
+      "schedule": ["before 6am on Monday"]
+    },
+    {
+      "description": "Do not let the bot change CI Python or Node versions",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": [
+        "actions/python-versions",
+        "python",
+        "node"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Group pre-commit hook updates",
+      "matchManagers": ["pre-commit"],
+      "groupName": "pre-commit hooks",
+      "schedule": ["before 6am on Monday"]
+    },
+    {
+      "description": "Group example TypeScript dependency updates",
+      "matchManagers": ["npm"],
+      "groupName": "example npm dependencies",
+      "rangeStrategy": "bump",
+      "schedule": ["before 6am on Monday"]
+    }
+  ]
+}
