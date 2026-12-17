@@ -21,10 +21,7 @@
     "enabled": true,
     "labels": ["security"],
     "rangeStrategy": "bump",
-    "schedule": ["at any time"],
-    "automerge": true,
-    "platformAutomerge": true,
-    "automergeStrategy": "squash"
+    "schedule": ["at any time"]
   },
   "packageRules": [
     {
@@ -114,5 +111,6 @@
       "rangeStrategy": "bump",
       "schedule": ["before 6am on Monday"]
     }
-  ]
+  ],
+  "osvVulnerabilityAlerts": true
 }
