@@ -12,6 +12,17 @@ on:
       - '.github/workflows/sca-snyk.yml'
   workflow_dispatch:
   workflow_call:
+    inputs:
+      differential_scan:
+        description: Whether to scan and compare against the base branch.
+        required: false
+        default: false
+        type: boolean
+      base_ref:
+        description: Base branch ref for differential scanning.
+        required: false
+        default: ''
+        type: string
     secrets:
       SNYK_TOKEN:
         required: false
@@ -63,7 +74,9 @@ jobs:
     if: >-
       needs.changes.outputs.has_snyk_token == 'true'
       && (needs.changes.outputs.python == 'true'
-          || (github.event.pull_request == null && github.event.merge_group == null))
+          || (inputs.differential_scan == false
+              && github.event.pull_request == null
+              && github.event.merge_group == null))
     steps:
       - name: Checkout code to scan
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,23 +116,24 @@ jobs:
           if [[ $rc -gt 1 ]]; then echo "Snyk scan failed (exit $rc)"; exit 1; fi
 
       - name: Checkout base branch
-        if: github.event.pull_request != null || github.event.merge_group != null
+        if: inputs.differential_scan || github.event.pull_request != null || github.event.merge_group != null
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
+          ref: ${{ inputs.base_ref || github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
           path: base
           persist-credentials: false
 
       - name: Export base dependencies
-        if: github.event.pull_request != null || github.event.merge_group != null
+        if: inputs.differential_scan || github.event.pull_request != null || github.event.merge_group != null
         working-directory: base
         run: uv export --locked --all-groups --no-editable --no-emit-workspace --no-hashes --format requirements-txt --output-file "$RUNNER_TEMP/base-requirements.txt"
 
       - name: Install base dependencies
+        if: inputs.differential_scan || github.event.pull_request != null || github.event.merge_group != null
         run: python -m pip install --disable-pip-version-check -r "$RUNNER_TEMP/base-requirements.txt"
 
       - name: Scan base dependencies
-        if: github.event.pull_request != null || github.event.merge_group != null
+        if: inputs.differential_scan || github.event.pull_request != null || github.event.merge_group != null
         working-directory: base
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
@@ -133,7 +147,7 @@ jobs:
           if [[ $rc -gt 1 ]]; then echo "Snyk scan failed (exit $rc)"; exit 1; fi
 
       - name: Compare and filter vulnerabilities
-        if: github.event.pull_request != null || github.event.merge_group != null
+        if: inputs.differential_scan || github.event.pull_request != null || github.event.merge_group != null
         run: |
           set -euo pipefail
           base_json="snyk-base-python.json"
@@ -183,7 +197,7 @@ jobs:
           echo "No new HIGH/CRITICAL vulnerabilities introduced by this change"
 
       - name: Block on any HIGH/CRITICAL (non-PR events)
-        if: github.event.pull_request == null && github.event.merge_group == null
+        if: inputs.differential_scan == false && github.event.pull_request == null && github.event.merge_group == null
         working-directory: scan
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}

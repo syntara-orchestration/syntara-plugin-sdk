@@ -11,6 +11,17 @@ on:
       - '.github/workflows/sast-snyk.yml'
   workflow_dispatch:
   workflow_call:
+    inputs:
+      differential_scan:
+        description: Whether to scan and compare against the base branch.
+        required: false
+        default: false
+        type: boolean
+      base_ref:
+        description: Base branch ref for differential scanning.
+        required: false
+        default: ''
+        type: string
     secrets:
       SNYK_TOKEN:
         # Not `required: true`: a caller running for a fork PR has no token to
@@ -71,14 +82,14 @@ jobs:
         # ==========================================
         # ==========================================
         # Differential scanning (PR and merge queue)
-        if: github.event.pull_request != null || github.event.merge_group != null
+        if: inputs.differential_scan || github.event.pull_request != null || github.event.merge_group != null
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
+          ref: ${{ inputs.base_ref || github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
           path: base
           persist-credentials: false
       - name: Scan base branch code
-        if: github.event.pull_request != null || github.event.merge_group != null
+        if: inputs.differential_scan || github.event.pull_request != null || github.event.merge_group != null
         working-directory: base
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
@@ -91,7 +102,7 @@ jobs:
           if [[ $rc -gt 1 ]]; then echo "Snyk scan failed (exit $rc)"; exit 1; fi
       - name: Compare and filter vulnerabilities
         # Compare results and fail only on NEW HIGH/CRITICAL vulnerabilities
-        if: github.event.pull_request != null || github.event.merge_group != null
+        if: inputs.differential_scan || github.event.pull_request != null || github.event.merge_group != null
         run: |
           # Compare Snyk Code (SAST) results between base and PR branches
           # Fail only on NEW HIGH/CRITICAL vulnerabilities introduced by the PR
@@ -143,7 +154,7 @@ jobs:
         # ========================================
         # ========================================
         # Traditional blocking (push/schedule)
-        if: github.event.pull_request == null && github.event.merge_group == null
+        if: inputs.differential_scan == false && github.event.pull_request == null && github.event.merge_group == null
         working-directory: scan
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
