@@ -42,7 +42,7 @@ syntara-plugin = "syntara_plugin.sdk.cli:main"
 [build-system]
 # Keep release builds reproducible; upgrades are reviewed like any other
 # build-tool supply-chain change.
-requires = ["hatchling==1.32.4"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
